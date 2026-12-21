@@ -33,11 +33,14 @@ class MainActivity : ComponentActivity() {
                     val uri = incoming ?: return@LaunchedEffect
                     incoming = null
                     vm.importAndOpen(uri) { file ->
+                        vm.markViewed(file.sha)
                         Opener.open(this@MainActivity, vm.fileOf(file), file.name)
                     }
                 }
 
                 HomeScreen(vm) { file ->
+                    // 最近查看置顶：先记时间，再开界面，回到首页顺序就是新的。
+                    vm.markViewed(file.sha)
                     Opener.open(this, vm.fileOf(file), file.name)
                 }
             }

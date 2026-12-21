@@ -219,6 +219,22 @@ class EntityList(
     }
 }
 
+/**
+ * 图纸里的一个"布局"。
+ *
+ * 模型空间 isModel = true，实体下标为 null 表示"除图纸空间以外的全部"；
+ * 具名布局带一份实体下标表，切换布局时只画这些实体。
+ * 有些文件（尤其 LibreDWG 转出来的 DXF）拿不到 LAYOUT 名，就退化成一条"布局"，
+ * 免得整个布局入口点进去是空的。
+ */
+class CadLayout(
+    val name: String,
+    val isModel: Boolean = false,
+    val entityIndices: IntArray? = null
+) {
+    val entityCount: Int get() = entityIndices?.size ?: 0
+}
+
 class CadDocument(
     val layers: LinkedHashMap<String, CadLayer> = LinkedHashMap(),
     val entities: MutableList<CadEntity> = EntityList(),
@@ -228,6 +244,49 @@ class CadDocument(
 ) {
     init {
         if (layers.isEmpty()) layers["0"] = CadLayer("0")
+    }
+
+    /** 布局清单：第一个永远是模型空间（v1.0.11 起） */
+    val layouts: MutableList<CadLayout> = ArrayList()
+
+    /**
+     * 当前布局的实体开关表（与 entities 一一对应）。
+     * null = 不按布局过滤（新建空白文档、或文件里根本没布局信息）。
+     * 放在文档上而不是视图里：包围盒、命中测试、导出都能共用同一份判断。
+     */
+    var layoutMask: BooleanArray? = null
+        private set
+
+    /** 切换布局：null / 模型空间 -> 排除图纸空间；具名布局 -> 只留它的实体 */
+    fun applyLayout(name: String?) {
+        if (layouts.isEmpty()) {
+            layoutMask = null
+            return
+        }
+        val target = layouts.firstOrNull { it.name == name } ?: layouts.first()
+        val n = entities.size
+        val mask = BooleanArray(n) { true }
+        val paper = ArrayList<IntArray>()
+        for (layout in layouts) {
+            if (layout.isModel) continue
+            layout.entityIndices?.let { paper.add(it) }
+        }
+        if (target.isModel) {
+            for (set in paper) for (i in set) if (i in 0 until n) mask[i] = false
+        } else {
+            java.util.Arrays.fill(mask, false)
+            target.entityIndices?.forEach { i -> if (i in 0 until n) mask[i] = true }
+        }
+        layoutMask = mask
+    }
+
+    fun isAllowed(index: Int): Boolean = layoutMask?.getOrNull(index) ?: true
+
+    fun layoutOf(name: String?): CadLayout? = layouts.firstOrNull { it.name == name }
+
+    /** 没有布局信息时补一个"模型空间"，保证 UI 至少有东西可选 */
+    fun ensureModelLayout() {
+        if (layouts.isEmpty()) layouts.add(CadLayout("模型空间", isModel = true))
     }
 
     fun layerOf(name: String): CadLayer = layers[name] ?: CadLayer(name).also { layers[name] = it }
@@ -243,7 +302,9 @@ class CadDocument(
 
     fun contentBounds(): Bounds? {
         var b: Bounds? = null
-        for (e in entities) {
+        val keep = layoutMask
+        for ((i, e) in entities.withIndex()) {
+            if (keep != null && !keep.getOrElse(i) { false }) continue
             val eb = Geo.boundsOf(e) ?: continue
             b = b?.union(eb) ?: eb
         }
@@ -261,7 +322,9 @@ class CadDocument(
      */
     fun robustContentBounds(): Bounds? {
         val all = ArrayList<Bounds>(entities.size)
-        for (e in entities) {
+        val keep = layoutMask
+        for ((i, e) in entities.withIndex()) {
+            if (keep != null && !keep.getOrElse(i) { false }) continue
             val b = Geo.boundsOf(e) ?: continue
             all.add(b)
         }

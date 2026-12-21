@@ -17,9 +17,14 @@ data class LibraryFile(
     val ext: String,
     val size: Long,
     val savedAt: Long,
-    val favorite: Boolean = false
+    val favorite: Boolean = false,
+    /** 最近一次打开的时间；0 表示还没打开过（v1.0.11 新增，旧索引读出来是 0）。 */
+    val viewedAt: Long = 0L
 ) {
     val kind: FileKind? get() = FileKinds.of(ext)
+
+    /** 排序用的时间：看过就按最后一次打开，没看过就按导入时间。 */
+    val sortAt: Long get() = maxOf(viewedAt, savedAt)
 }
 
 /**
@@ -49,7 +54,8 @@ class LibraryStore(context: Context) {
         return readIndex()
             .filter { fileOf(it.sha, it.ext).exists() }
             .map { it.copy(favorite = it.sha in favorites) }
-            .sortedByDescending { it.savedAt }
+            // 最近查看的置顶：看过的按打开时间，没看过的按导入时间。
+            .sortedByDescending { it.sortAt }
     }
 
     @Synchronized
@@ -76,6 +82,16 @@ class LibraryStore(context: Context) {
         }.apply()
     }
 
+    /** 打开文件时记一次“最近查看”，失败不影响打开本身。 */
+    @Synchronized
+    fun touchViewed(sha: String) {
+        val all = readIndex()
+        val idx = all.indexOfFirst { it.sha == sha }
+        if (idx < 0) return
+        val now = System.currentTimeMillis()
+        writeIndex(all.toMutableList().also { it[idx] = it[idx].copy(viewedAt = now) })
+    }
+
     @Synchronized
     fun setFavorite(sha: String, favorite: Boolean) {
         val set = prefs.getStringSet(KEY_FAVORITES, emptySet()).orEmpty().toMutableSet()
@@ -98,7 +114,8 @@ class LibraryStore(context: Context) {
                             name = o.getString("name"),
                             ext = o.optString("ext"),
                             size = o.optLong("size"),
-                            savedAt = o.optLong("savedAt")
+                            savedAt = o.optLong("savedAt"),
+                            viewedAt = o.optLong("viewedAt")
                         )
                     )
                 }
@@ -116,6 +133,7 @@ class LibraryStore(context: Context) {
                     .put("ext", item.ext)
                     .put("size", item.size)
                     .put("savedAt", item.savedAt)
+                    .put("viewedAt", item.viewedAt)
             )
         }
         runCatching { indexFile.writeText(arr.toString()) }

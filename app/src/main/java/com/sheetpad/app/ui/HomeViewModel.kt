@@ -50,6 +50,14 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         refreshCache()
     }
 
+    /** 打开文件时记一次“最近查看”，回到首页后列表会把它顶到最前面。 */
+    fun markViewed(sha: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { store.touchViewed(sha) }
+            refresh()
+        }
+    }
+
     fun refresh() {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { store.list() }

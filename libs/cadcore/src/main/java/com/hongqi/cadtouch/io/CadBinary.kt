@@ -4,6 +4,7 @@ import com.hongqi.cadtouch.model.ArcEntity
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CadLayer
+import com.hongqi.cadtouch.model.CadLayout
 import com.hongqi.cadtouch.model.CircleEntity
 import com.hongqi.cadtouch.model.LineEntity
 import com.hongqi.cadtouch.model.Point2
@@ -29,7 +30,7 @@ import java.io.IOException
 object CadBinary {
 
     /** 格式版本：改字段顺序 / 新增图元类型时必须 +1，否则旧缓存会被读成垃圾 */
-    const val VERSION = 1
+    const val VERSION = 2  // v2：图层之后追加布局清单（v1.0.11）
 
     private const val MAGIC = 0x53504231 // "SPB1"
 
@@ -57,6 +58,15 @@ object CadBinary {
                 out.writeBoolean(layer.visible)
                 out.writeBoolean(layer.locked)
                 out.writeFloat(layer.lineWeight)
+            }
+
+            out.writeInt(doc.layouts.size)
+            doc.layouts.forEach { layout ->
+                out.writeString(layout.name)
+                out.writeBoolean(layout.isModel)
+                val idx = layout.entityIndices
+                out.writeInt(idx?.size ?: -1)
+                idx?.forEach { out.writeInt(it) }
             }
 
             out.writeInt(doc.entities.size)
@@ -136,6 +146,15 @@ object CadBinary {
                     )
                 }
 
+                val layouts = ArrayList<CadLayout>()
+                repeat(input.readInt().coerceAtLeast(0)) {
+                    val layoutName = input.readString() ?: "模型空间"
+                    val isModel = input.readBoolean()
+                    val count = input.readInt()
+                    val indices = if (count >= 0) IntArray(count) { input.readInt() } else null
+                    layouts.add(CadLayout(layoutName, isModel, indices))
+                }
+
                 val entities = ArrayList<CadEntity>(input.readInt().coerceAtLeast(0))
                 while (true) {
                     val type = input.read()
@@ -170,7 +189,11 @@ object CadBinary {
                     if (e != null) entities.add(e)
                 }
 
-                CadDocument(layers, entities, units, name, format.orEmpty().ifBlank { "DXF" })
+                CadDocument(layers, entities, units, name, format.orEmpty().ifBlank { "DXF" }).also { doc ->
+                    doc.layouts.addAll(layouts)
+                    doc.ensureModelLayout()
+                    doc.applyLayout(null)
+                }
             }
         }.getOrNull()
     }

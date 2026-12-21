@@ -4,6 +4,7 @@ import com.hongqi.cadtouch.model.ArcEntity
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CadLayer
+import com.hongqi.cadtouch.model.CadLayout
 import com.hongqi.cadtouch.model.CircleEntity
 import com.hongqi.cadtouch.model.Geo
 import com.hongqi.cadtouch.model.LineEntity
@@ -58,6 +59,14 @@ class DxfReader {
     }
 
     private val blocks = LinkedHashMap<String, List<CadEntity>>()
+
+    // ---------------- 布局（v1.0.11） -------------------------------
+    /** 图纸空间实体的下标集合，与 paperOwners 一一对应 */
+    private val paperSets = ArrayList<IntArray>()
+    /** 每条图纸空间实体的 owner 句柄（指向 *Paper_Space* 块记录） */
+    private val paperOwners = ArrayList<String>()
+    /** LAYOUT 对象：块记录句柄 -> 布局名（按文件里的 tab 顺序） */
+    private val layoutByHandle = LinkedHashMap<String, String>()
     private val warnings = LinkedHashSet<String>()
     private var expandedCount = 0
     private val maxExpanded = 400_000
@@ -97,6 +106,9 @@ class DxfReader {
         val doc = CadDocument()
         doc.sourceName = name
         doc.sourceFormat = "DXF"
+        paperSets.clear()
+        paperOwners.clear()
+        layoutByHandle.clear()
         val cur = Cursor(reader)
 
         while (true) {
@@ -109,13 +121,15 @@ class DxfReader {
                 "TABLES" -> readTables(cur, doc)
                 "BLOCKS" -> readBlocks(cur)
                 "ENTITIES" -> readEntities(cur, doc)
-                // CLASSES / OBJECTS 我们完全用不上，跳过时不解析、不占内存
+                // OBJECTS 只挑 LAYOUT 读：布局名 + 它指向的图纸空间块记录句柄
+                "OBJECTS" -> readObjects(cur)
                 else -> skipSection(cur)
             }
         }
 
         doc.ensureLayerRefs()
         if (!doc.layers.containsKey("0")) doc.layers["0"] = CadLayer("0")
+        buildLayouts(doc)
         onProgress?.invoke(100)
         return doc
     }
@@ -192,6 +206,96 @@ class DxfReader {
                 expectUnits = false
             }
         }
+    }
+
+    /**
+     * OBJECTS 段：只认 LAYOUT。
+     *
+     * 一个 LAYOUT 里有两个 330：第一个是字典 owner，真正的图纸空间块记录句柄
+     * 在 AcDbLayout 子类标记之后。所以按"看到 AcDbLayout 之后的 330"取值。
+     */
+    private fun readObjects(c: Cursor) {
+        var type = ""
+        var rec: MutableList<G>? = null
+
+        fun flush() {
+            if (type != "LAYOUT") return
+            val r = rec ?: return
+            if (r.isEmpty()) return
+            val name = r.firstOrNull { it.code == 1 }?.value ?: return
+            var handle = ""
+            var inLayout = false
+            for (g in r) {
+                if (g.code == 100 && g.value == "AcDbLayout") {
+                    inLayout = true
+                    continue
+                }
+                if (inLayout && g.code == 330) handle = g.value.uppercase()
+            }
+            if (handle.isEmpty()) handle = r.lastOrNull { it.code == 330 }?.value?.uppercase() ?: ""
+            if (handle.isNotEmpty()) layoutByHandle[handle] = name
+        }
+
+        while (true) {
+            val g = c.next() ?: return
+            if (g.code == 0) {
+                flush()
+                if (g.value == "ENDSEC") return
+                type = g.value
+                rec = mutableListOf()
+            } else {
+                rec?.add(g)
+            }
+        }
+    }
+
+    /**
+     * 把"图纸空间实体 + LAYOUT 名"拼成布局清单。
+     *
+     * LibreDWG 转出来的 DXF 有时没有 OBJECTS/LAYOUT，这时退化成一条叫"布局"的项，
+     * 至少让用户能把图纸空间那堆图框单独拎出来看，而不是永远糊在模型空间上。
+     */
+    private fun buildLayouts(doc: CadDocument) {
+        if (paperSets.isEmpty()) {
+            doc.layouts.clear()
+            doc.layouts.add(CadLayout("模型空间", isModel = true))
+            doc.applyLayout(null)
+            return
+        }
+
+        val grouped = LinkedHashMap<String, MutableList<Int>>()
+        val orphans = ArrayList<Int>()
+        for ((i, set) in paperSets.withIndex()) {
+            val owner = paperOwners.getOrElse(i) { "" }
+            val name = layoutByHandle[owner]
+            if (name == null) {
+                orphans.addAll(set.toList())
+            } else {
+                grouped.getOrPut(name) { ArrayList() }.addAll(set.toList())
+            }
+        }
+        // 没有布局名：所有图纸空间实体归到一条"布局"
+        if (grouped.isEmpty()) {
+            grouped["布局"] = ArrayList(orphans)
+            orphans.clear()
+        }
+
+        val layouts = ArrayList<CadLayout>()
+        layouts.add(CadLayout("模型空间", isModel = true))
+        for ((name, list) in grouped) {
+            layouts.add(CadLayout(name, isModel = false, entityIndices = list.sorted().toIntArray()))
+        }
+        // 找不到归属的零散图纸空间实体，并入第一条具名布局，避免"看不见也选不到"
+        if (orphans.isNotEmpty()) {
+            val first = layouts.getOrNull(1)
+            if (first != null) {
+                val merged = (first.entityIndices?.toList().orEmpty() + orphans).sorted().toIntArray()
+                layouts[1] = CadLayout(first.name, isModel = false, entityIndices = merged)
+            }
+        }
+        doc.layouts.clear()
+        doc.layouts.addAll(layouts)
+        doc.applyLayout(null)
     }
 
     private fun skipSection(c: Cursor) {
@@ -294,7 +398,9 @@ class DxfReader {
                 pts.add(Point2(x, y))
             }
             if (pts.size >= 2) {
+                val start = doc.entities.size
                 doc.entities.add(PolylineEntity(layer, pts, (flags and 1) != 0, color))
+                notePaper(h, start, doc.entities.size)
             }
             polyHeader = null
             vertices.clear()
@@ -314,7 +420,11 @@ class DxfReader {
                     polyHeader = r
                 }
                 "ATTRIB" -> Unit
-                else -> doc.entities.addAll(parseEntities(type, r))
+                else -> {
+                    val start = doc.entities.size
+                    doc.entities.addAll(parseEntities(type, r))
+                    notePaper(r, start, doc.entities.size)
+                }
             }
             if (type == "INSERT") {
                 val hasAttribs = (r.firstOrNull { it.code == 66 }?.value?.toIntOrNull() ?: 0) != 0
@@ -334,6 +444,15 @@ class DxfReader {
             }
         }
         finishPolyline()
+    }
+
+    /** 记一条"这批实体属于图纸空间"，句柄留给 OBJECTS 里的 LAYOUT 去认领 */
+    private fun notePaper(rec: List<G>, start: Int, end: Int) {
+        if (end <= start) return
+        val paper = rec.any { it.code == 67 && it.value.trim() == "1" }
+        if (!paper) return
+        paperSets.add(IntArray(end - start) { start + it })
+        paperOwners.add(rec.firstOrNull { it.code == 330 }?.value?.uppercase() ?: "")
     }
 
     // ---------------------------------------------------------------- 图元工厂

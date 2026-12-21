@@ -24,6 +24,7 @@ object Palette {
     val accent = Color(0xFF1FA8E4)
     val accentSoft = Color(0x241FA8E4)    // .14
     val accentLine = Color(0x8C1FA8E4)    // .55
+    val accentText = Color(0xFF7FD3F5)    // 天青上的浅字，与 PDF 页 sp_accent_text 同值
     val danger = Color(0xFFFF5D5D)
     val dangerSoft = Color(0x21FF5D5D)    // .13
     val dangerLine = Color(0x73FF5D5D)    // .45

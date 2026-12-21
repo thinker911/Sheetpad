@@ -39,6 +39,10 @@ import com.sheetpad.app.R
 import com.sheetpad.app.ui.CircleButton
 import com.sheetpad.app.ui.Palette
 
+/** 画布浮钮/工具条的底与描边：深色半透明 + 1px 白 10%，三处共用 */
+val SHELL_CHIP_BG = Color(0xEB0F1618)
+val SHELL_CHIP_LINE = Color(0x1AFFFFFF)
+
 data class ViewerAction(
     val label: String,
     val enabled: Boolean = true,
@@ -74,16 +78,17 @@ fun CanvasShell(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            // v1.0.11：浮钮换成与底部工具条同一套深色胶囊底 + 天青图标
             CircleButton(
                 onClick = onBack,
                 size = 42.dp,
-                background = Color(0xD1161D23),
-                borderColor = Color(0x1AFFFFFF)
+                background = SHELL_CHIP_BG,
+                borderColor = SHELL_CHIP_LINE
             ) {
                 Icon(
                     painterResource(R.drawable.ic_back),
                     contentDescription = "返回",
-                    tint = Palette.text,
+                    tint = Palette.accent,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -93,13 +98,13 @@ fun CanvasShell(
                     CircleButton(
                         onClick = { menuOpen = true },
                         size = 42.dp,
-                        background = if (menuOpen) Color(0xE61D3A36) else Color(0xD1161D23),
-                        borderColor = Color(0x1AFFFFFF)
+                        background = if (menuOpen) Color(0xF21B3A48) else SHELL_CHIP_BG,
+                        borderColor = if (menuOpen) Palette.accentLine else SHELL_CHIP_LINE
                     ) {
                         Icon(
                             painterResource(R.drawable.ic_more),
                             contentDescription = "更多",
-                            tint = Palette.text,
+                            tint = Palette.accent,
                             modifier = Modifier.size(20.dp)
                         )
                     }

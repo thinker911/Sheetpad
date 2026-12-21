@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -20,16 +22,40 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.hongqi.cadtouch.export.PdfExporter
 import com.hongqi.cadtouch.io.CadFileIo
 import com.hongqi.cadtouch.model.CadDocument
+import com.hongqi.cadtouch.model.CadLayer
 import com.hongqi.cadtouch.view.CadView
 import com.sheetpad.app.R
 import com.sheetpad.app.data.DerivedCache
 import com.sheetpad.app.pdf.PdfActions
 import com.sheetpad.app.ui.MessagePill
+import com.sheetpad.app.ui.Palette
 import com.sheetpad.app.ui.SheetpadTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -73,6 +99,12 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
     var status by remember { mutableStateOf("正在打开…") }
     var progress by remember { mutableStateOf<Float?>(null) }
     var exporting by remember { mutableStateOf(false) }
+    var cadView by remember { mutableStateOf<CadView?>(null) }
+    var panel by remember { mutableStateOf(0) }          // 0 收起 / 1 图层 / 2 布局
+    var measure by remember { mutableStateOf(false) }
+    var measureCount by remember { mutableStateOf(0) }
+    var activeLayout by remember { mutableStateOf<String?>(null) }
+    var layerRows by remember { mutableStateOf<List<CadLayer>>(emptyList()) }
     var note by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(path) {
@@ -128,6 +160,19 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
         }
     }
 
+    LaunchedEffect(panel, doc) {
+        if (panel == 1) layerRows = collectLayers(doc)
+    }
+
+    // 测量点名册在 CadView 里，点图时不会主动回来，测量态下低频同步一次
+    LaunchedEffect(measure, cadView) {
+        while (measure) {
+            measureCount = cadView?.measureCount ?: 0
+            delay(300)
+        }
+        measureCount = 0
+    }
+
     CanvasShell(
         onBack = onBack,
         progress = if (doc == null && error == null) progress else null,
@@ -173,6 +218,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     factory = { ctx ->
                         CadView(ctx).also { view ->
                             view.setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
+                            cadView = view
                         }
                     },
                     update = { view ->
@@ -187,6 +233,55 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
             }
         }
 
+        // 底部工具条：三个图标（图层 / 测量 / 布局），常显；图层与布局的面板从图标上方弹出。
+        val loaded = doc
+        if (loaded != null) {
+            CadTools(
+                layerCount = loaded.layers.size,
+                measure = measure,
+                measureCount = measureCount,
+                panel = panel,
+                onLayer = { panel = if (panel == 1) 0 else 1 },
+                onMeasure = {
+                    panel = 0
+                    measure = !measure
+                    cadView?.setMode(if (measure) CadView.Mode.MEASURE else CadView.Mode.PAN)
+                    if (!measure) cadView?.clearMeasure()
+                },
+                onLayout = { panel = if (panel == 2) 0 else 2 },
+                onClearMeasure = {
+                    cadView?.clearMeasure()
+                    measureCount = 0
+                }
+            )
+
+            when (panel) {
+                1 -> LayerPanel(
+                    layers = layerRows,
+                    current = cadView?.currentLayer ?: "0",
+                    onToggle = { name, visible ->
+                        cadView?.setLayerVisible(name, visible)
+                        layerRows = collectLayers(loaded)
+                    },
+                    onPick = { name ->
+                        cadView?.applyCurrentLayer(name)
+                        note = "当前层：$name"
+                    }
+                )
+
+                2 -> LayoutPanel(
+                    names = loaded.layouts.map { it.name },
+                    current = activeLayout ?: loaded.layouts.firstOrNull()?.name ?: "模型空间",
+                    onPick = { layoutName ->
+                        activeLayout = layoutName
+                        cadView?.setActiveLayout(layoutName)
+                        panel = 0
+                        note = "已切到「$layoutName」"
+                    }
+                )
+            }
+        }
+
         note?.let { text ->
             Box(
                 Modifier
@@ -194,6 +289,256 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     .padding(bottom = 28.dp)
             ) { MessagePill(text) }
         }
+    }
+}
+
+/** 图层按"图元多的在前"排，空图层沉底 */
+private fun collectLayers(doc: CadDocument?): List<CadLayer> {
+    val d = doc ?: return emptyList()
+    val count = HashMap<String, Int>()
+    for (e in d.entities) count[e.layer] = (count[e.layer] ?: 0) + 1
+    return d.layers.values.sortedWith(
+        compareByDescending<CadLayer> { count[it.name] ?: 0 }.thenBy { it.name }
+    )
+}
+
+/** 底部工具条：三个纯图标按钮，常显；选中态天青底 + 天青描边 */
+@Composable
+private fun BoxScope.CadTools(
+    layerCount: Int,
+    measure: Boolean,
+    measureCount: Int,
+    panel: Int,
+    onLayer: () -> Unit,
+    onMeasure: () -> Unit,
+    onLayout: () -> Unit,
+    onClearMeasure: () -> Unit
+) {
+    Column(
+        Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (measure) {
+            MeasureHint(count = measureCount, onClear = onClearMeasure)
+            Spacer(Modifier.height(10.dp))
+        }
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(26.dp))
+                .background(SHELL_CHIP_BG)
+                .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(26.dp))
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ToolCell(R.drawable.ic_layer, "图层", panel == 1, onLayer)
+            ToolCell(R.drawable.ic_measure, "测量", measure, onMeasure)
+            ToolCell(R.drawable.ic_layout, "布局", panel == 2, onLayout)
+        }
+    }
+}
+
+@Composable
+private fun ToolCell(iconRes: Int, label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .then(
+                if (selected) Modifier
+                    .background(Palette.accentSoft)
+                    .border(androidx.compose.foundation.BorderStroke(1.dp, Palette.accentLine), RoundedCornerShape(15.dp))
+                else Modifier
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painterResource(iconRes),
+            contentDescription = label,
+            tint = if (selected) Palette.accent else Palette.sub,
+            modifier = Modifier.size(21.dp)
+        )
+    }
+}
+
+/** 测量态下的一条细提示 + 清空 */
+@Composable
+private fun MeasureHint(count: Int, onClear: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xEB0F1618))
+            .border(androidx.compose.foundation.BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(18.dp))
+            .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            if (count == 0) "点取两点测距，继续点测面积" else "已测 $count 个点",
+            fontSize = 11.sp,
+            color = Palette.sub
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            "清空",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (count > 0) Palette.accent else Palette.sub,
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(enabled = count > 0, onClick = onClear)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+/** 图层面板：贴在工具条上方，眼睛开关显隐，点名字切当前层 */
+@Composable
+private fun BoxScope.LayerPanel(
+    layers: List<CadLayer>,
+    current: String,
+    onToggle: (String, Boolean) -> Unit,
+    onPick: (String) -> Unit
+) {
+    Column(
+        Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 104.dp, start = 16.dp, end = 16.dp)
+            .width(268.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xF20F1618))
+            .border(androidx.compose.foundation.BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(16.dp))
+            .padding(vertical = 10.dp)
+    ) {
+        Text(
+            "图层 · ${layers.size}",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Palette.text,
+            modifier = Modifier.padding(start = 12.dp, bottom = 6.dp)
+        )
+        if (layers.isEmpty()) {
+            Text(
+                "这张图没有图层信息",
+                fontSize = 12.sp,
+                color = Palette.sub,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            )
+        }
+        Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+            layers.forEach { layer ->
+                val isCurrent = layer.name == current
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onPick(layer.name) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        layer.name,
+                        fontSize = 12.5.sp,
+                        color = when {
+                            !layer.visible -> Color(0xFF5D6A72)
+                            isCurrent -> Palette.accentText
+                            else -> Palette.text
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isCurrent) {
+                        Text("当前", fontSize = 10.sp, color = Palette.accent, modifier = Modifier.padding(end = 6.dp))
+                    }
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onToggle(layer.name, !layer.visible) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painterResource(if (layer.visible) R.drawable.ic_eye else R.drawable.ic_eye_off),
+                            contentDescription = if (layer.visible) "隐藏" else "显示",
+                            tint = if (layer.visible) Palette.accent else Color(0xFF4C5860),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 布局面板：模型空间 + 各具名布局 */
+@Composable
+private fun BoxScope.LayoutPanel(
+    names: List<String>,
+    current: String,
+    onPick: (String) -> Unit
+) {
+    Column(
+        Modifier
+            .align(Alignment.BottomEnd)
+            .navigationBarsPadding()
+            .padding(bottom = 104.dp, end = 14.dp)
+            .width(250.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xF20F1618))
+            .border(androidx.compose.foundation.BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(16.dp))
+            .padding(vertical = 10.dp)
+    ) {
+        Text(
+            "布局 · ${names.size}",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Palette.text,
+            modifier = Modifier.padding(start = 12.dp, bottom = 6.dp)
+        )
+        Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+            names.forEachIndexed { index, item ->
+                val selected = item == current
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .then(
+                            if (selected) Modifier
+                                .background(Palette.accentSoft)
+                                .border(androidx.compose.foundation.BorderStroke(1.dp, Palette.accentLine), RoundedCornerShape(10.dp))
+                            else Modifier
+                        )
+                        .clickable { onPick(item) }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        item,
+                        fontSize = 12.5.sp,
+                        color = if (selected) Palette.accentText else Palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        if (index == 0) "模型" else "布局",
+                        fontSize = 10.sp,
+                        color = if (selected) Palette.accent else Palette.sub
+                    )
+                }
+            }
+        }
+        Text(
+            "切换后只显示该布局里的图形",
+            fontSize = 10.5.sp,
+            color = Palette.sub,
+            modifier = Modifier.padding(start = 12.dp, top = 6.dp)
+        )
     }
 }
 

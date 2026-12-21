@@ -164,6 +164,30 @@ class CadView @JvmOverloads constructor(
     // ------------------------------------------------------------ 空间索引
 
     /** 大图性能的关键：视口查询走网格索引，不再全量遍历 */
+    /** 当前布局名（null / 模型空间 -> 排除图纸空间实体） */
+    var activeLayoutName: String? = null
+        private set
+
+    private var maskLookup: java.util.IdentityHashMap<CadEntity, Boolean>? = null
+    private var maskRef: BooleanArray? = null
+    private var maskSize = -1
+
+    /** 当前布局下这个图元该不该画；没有布局信息时一律放行 */
+    private fun allowed(d: CadDocument, e: CadEntity): Boolean {
+        val mask = d.layoutMask ?: return true
+        var lookup = maskLookup
+        if (lookup == null || maskRef !== mask || maskSize != d.entities.size) {
+            lookup = java.util.IdentityHashMap(d.entities.size)
+            for ((i, item) in d.entities.withIndex()) {
+                if (mask.getOrNull(i) == true) lookup[item] = true
+            }
+            maskLookup = lookup
+            maskRef = mask
+            maskSize = d.entities.size
+        }
+        return lookup.containsKey(e)
+    }
+
     private var spatial: SpatialIndex? = null
     private var spatialFor: CadDocument? = null
     private var spatialRevision = -1
@@ -190,6 +214,12 @@ class CadView @JvmOverloads constructor(
     // ------------------------------------------------------------ 文档装载
 
     fun setDocument(newDoc: CadDocument, fit: Boolean = true) {
+        newDoc.ensureModelLayout()
+        newDoc.applyLayout(null)
+        activeLayoutName = null
+        maskLookup = null
+        maskRef = null
+        maskSize = -1
         doc = newDoc
         spatial = null
         spatialFor = null
@@ -221,6 +251,23 @@ class CadView @JvmOverloads constructor(
     fun screenToWorld(x: Float, y: Float) = Point2(screenToWorldX(x), screenToWorldY(y))
 
     fun currentScale(): Double = scale
+
+    /** 切换布局：模型空间 / 具名布局，切完自动适应屏幕 */
+    fun setActiveLayout(name: String?) {
+        val d = doc ?: return
+        activeLayoutName = name
+        d.applyLayout(name)
+        maskLookup = null
+        maskRef = null
+        maskSize = -1
+        invalidateIndex()
+        setSelected(null)
+        measurePoints.clear()
+        renderer.setOrigin(d.contentBounds()?.center ?: Point2(0.0, 0.0))
+        renderer.invalidate()
+        fitToView()
+        invalidate()
+    }
 
     fun fitToView() {
         val d = doc
@@ -378,6 +425,7 @@ class CadView @JvmOverloads constructor(
         val minStroke = (1.1f / scale).toFloat()
         val ptRadius = (2.6f / scale).toFloat()
         indexOf(d).forEachIn(view) { e, _ ->
+            if (!allowed(d, e)) return@forEachIn
             val layer = d.layerOf(e.layer)
             if (layer.visible) {
                 if (e is PointEntity) {
@@ -411,7 +459,7 @@ class CadView @JvmOverloads constructor(
         val vr = visibleWorldRect()
         val view = SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
         indexOf(d).forEachIn(view) { e, _ ->
-            if (e is TextEntity) {
+            if (e is TextEntity && allowed(d, e)) {
                 val layer = d.layerOf(e.layer)
                 val size = (e.height * scale).toFloat()
                 if (layer.visible && size >= 4f && size <= 4000f) {
@@ -645,6 +693,7 @@ class CadView @JvmOverloads constructor(
         val box = SpatialIndex.squareAround(world.x, world.y, tol * 2)
         indexOf(d).forEachIn(box) { e, b ->
             if (b.distanceTo(world) > tol * 2) return@forEachIn
+            if (!allowed(d, e)) return@forEachIn
             val layer = d.layerOf(e.layer)
             if (!layer.visible) return@forEachIn
             for (p in Geo.snapPoints(e)) {
@@ -1028,6 +1077,30 @@ class CadView @JvmOverloads constructor(
         mode = m
         invalidate()
         notifyStatus()
+    }
+
+    /** 测量点数：底部工具条据此决定「清空」是否可点 */
+    val measureCount: Int get() = measurePoints.size
+
+    fun clearMeasure() {
+        if (measurePoints.isEmpty()) return
+        measurePoints.clear()
+        invalidate()
+        notifyStatus()
+    }
+
+    /** 图层开关：CadLayer 是不可变 data class，改完要换回 map 里 */
+    fun setLayerVisible(name: String, visible: Boolean) {
+        val d = doc ?: return
+        val layer = d.layers[name] ?: return
+        d.layers[name] = layer.copy(visible = visible)
+        maskLookup = null
+        invalidate()
+    }
+
+    fun applyCurrentLayer(name: String) {
+        currentLayer = name
+        invalidate()
     }
 
     fun addLayer(name: String, colorAci: Int = 7): CadLayer? {

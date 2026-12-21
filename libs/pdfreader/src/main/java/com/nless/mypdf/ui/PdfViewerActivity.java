@@ -97,11 +97,11 @@ public class PdfViewerActivity extends AppCompatActivity {
 
     private void applyTopInsetPadding(android.view.View root) {
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
-            androidx.core.graphics.Insets bars = insets.getInsets(
-                    androidx.core.view.WindowInsetsCompat.Type.systemBars());
+            // v1.0.11：顶栏已经是浮层，纸面从屏幕顶端开始，只让开刘海。
+            // 全屏且系统栏收起时 systemBars 仍会返回状态栏高度，叠加就会变成一条 92dp 的黑带。
             androidx.core.graphics.Insets cut = insets.getInsets(
                     androidx.core.view.WindowInsetsCompat.Type.displayCutout());
-            int top = Math.max(bars.top, cut.top);
+            int top = cut.top;
             if (topMenuLayout != null && topMenuLayout.getPaddingTop() != top) {
                 topMenuLayout.setPadding(
                         topMenuLayout.getPaddingLeft(), top,
@@ -1586,7 +1586,8 @@ public class PdfViewerActivity extends AppCompatActivity {
                         ? com.github.barteksc.pdfviewer.util.FitPolicy.BOTH
                         : com.github.barteksc.pdfviewer.util.FitPolicy.WIDTH)
                 .fitEachPage(true)
-                .spacing(0)
+                // v1.0.11：页与页之间留 3dp 缝，靠深底把相邻两页分开。
+                .spacing(3)
                 .autoSpacing(false)
                 .pageSnap(horizontalReadingMode && !longComicMode)
                 .pageFling(horizontalReadingMode

@@ -53,6 +53,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -658,8 +659,9 @@ private fun ImportPanel(atTop: Boolean, onDismiss: () -> Unit, onPick: (Array<St
                             .align(Alignment.TopEnd)
                             .statusBarsPadding()
                             // 顶栏 64dp、按钮 44dp 居中：面板接在＋号正下方
+                            // v1.0.11：300dp 在小屏上像整块盖住，收窄到 256dp
                             .padding(end = 12.dp, top = 56.dp)
-                            .width(300.dp)
+                            .width(256.dp)
                         else Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -772,9 +774,18 @@ private fun ImportRow(
             title,
             fontSize = if (dim) 14.sp else 14.5.sp,
             color = if (dim) Color(0xFF9BAAB2) else Color(0xFFE4EDF1),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Text(hint, fontSize = 11.5.sp, color = Color(0xFF6F7D85))
+        // 面板收窄到 256dp 后，提示保持单行，宁可截字也不换行把行高撑开
+        Text(
+            hint,
+            fontSize = 11.sp,
+            color = Color(0xFF6F7D85),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
