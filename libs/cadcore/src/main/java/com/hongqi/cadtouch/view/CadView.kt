@@ -1,0 +1,1200 @@
+package com.hongqi.cadtouch.view
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import com.hongqi.cadtouch.io.PdfUnderlay
+import com.hongqi.cadtouch.model.ArcEntity
+import com.hongqi.cadtouch.model.Bounds
+import com.hongqi.cadtouch.model.CadDocument
+import com.hongqi.cadtouch.model.CadEntity
+import com.hongqi.cadtouch.model.CadLayer
+import com.hongqi.cadtouch.model.CircleEntity
+import com.hongqi.cadtouch.model.Geo
+import com.hongqi.cadtouch.model.LineEntity
+import com.hongqi.cadtouch.model.Point2
+import com.hongqi.cadtouch.model.PointEntity
+import com.hongqi.cadtouch.model.PolylineEntity
+import com.hongqi.cadtouch.model.TextEntity
+import com.hongqi.cadtouch.render.AciColors
+import com.hongqi.cadtouch.render.CadRenderer
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * CAD 画布：手势缩放/平移、对象捕捉、绘图工具、选择删除、测量、PDF 底图。
+ *
+ * 坐标系说明：
+ * 世界坐标 Y 轴向上（与 CAD 一致），屏幕 Y 轴向下，绘制时用 canvas.scale(s, -s) 翻转；
+ * 文字在屏幕空间单独绘制，避免翻转导致文字镜像。
+ */
+class CadView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyle: Int = 0
+) : View(context, attrs, defStyle) {
+
+    enum class Mode {
+        PAN, LINE, POLYLINE, RECT, CIRCLE, ARC, TEXT, SELECT, ERASE, MEASURE, PDF_ALIGN,
+        MOVE, COPY, ROTATE, OFFSET
+    }
+
+    // ------------------------------------------------------------ 对外回调
+
+    var onStatus: ((String) -> Unit)? = null
+    var onSelectionChanged: ((CadEntity?) -> Unit)? = null
+    var onTextRequest: ((Point2) -> Unit)? = null
+    var onDocumentChanged: (() -> Unit)? = null
+
+    /** 旋转：选完图元和基点后，交给 Activity 弹角度输入 */
+    var onAngleRequest: ((CadEntity, Point2) -> Unit)? = null
+
+    /** 偏移：选完图元和"偏哪一侧"后，交给 Activity 弹距离输入 */
+    var onOffsetRequest: ((CadEntity, Point2) -> Unit)? = null
+
+    // ------------------------------------------------------------ 文档与视图状态
+
+    var doc: CadDocument? = null
+        private set
+
+    var mode: Mode = Mode.PAN
+        private set
+
+    /** 当前绘图层 */
+    var currentLayer: String = "0"
+
+    private val renderer = CadRenderer()
+    private var scale = 1.0              // 像素 / 图纸单位
+    private var offsetX = 0f             // origin 在屏幕上的 X
+    private var offsetY = 0f             // origin 在屏幕上的 Y
+    private var viewReady = false
+
+    private val undoStack = ArrayDeque<CadDocument>()
+    private val redoStack = ArrayDeque<CadDocument>()
+    var dirty = false
+        private set
+
+    // 绘制草稿
+    private val draft = ArrayList<Point2>()
+    private var cursorWorld: Point2? = null
+    private var snapWorld: Point2? = null
+    private var selected: CadEntity? = null
+    private val measurePoints = ArrayList<Point2>()
+
+    // 编辑命令（移动 / 复制 / 旋转 / 偏移）的中间状态
+    private var opEntity: CadEntity? = null
+    private var opBase: Point2? = null
+    private var opSide: Point2? = null
+
+    // PDF 底图
+    private var pdf: PdfUnderlay? = null
+    private var pdfPage = 0
+    private var pdfAlpha = 110
+    private var pdfScale = 25.4 / 72.0     // 图纸单位 / PDF 点（默认按毫米，1pt≈0.353mm）
+    private var pdfOrigin = Point2(0.0, 0.0)
+    private var pdfBitmap: Bitmap? = null
+    private var pdfBitmapPage = -1
+    private var pdfBitmapWidth = 0
+
+    // ------------------------------------------------------------ 画笔
+
+    private val bgPaint = Paint().apply { color = Color.parseColor("#1B1E23") }
+    private val gridMinorPaint = Paint().apply {
+        color = Color.parseColor("#262A31"); strokeWidth = 1f; style = Paint.Style.STROKE
+    }
+    private val gridMajorPaint = Paint().apply {
+        color = Color.parseColor("#323843"); strokeWidth = 1f; style = Paint.Style.STROKE
+    }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.parseColor("#FFC107")
+    }
+    private val previewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.parseColor("#29B6F6")
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f, 8f), 0f)
+    }
+    private val pdfPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.parseColor("#00E5FF")
+        strokeWidth = 2f
+    }
+    private val measureTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#00E5FF")
+        textSize = 34f
+    }
+
+    private val touchSlop = 12f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+    private var multiTouch = false
+
+    private val scaleDetector = ScaleGestureDetector(context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (pdf != null && mode == Mode.PDF_ALIGN) {
+                    pdfScale = (pdfScale * detector.scaleFactor).coerceIn(1e-4, 1e4)
+                    invalidate()
+                    return true
+                }
+                val f = detector.scaleFactor.toDouble()
+                zoomAt(detector.focusX, detector.focusY, f)
+                return true
+            }
+        })
+
+    init {
+        isFocusable = true
+        isClickable = true
+    }
+
+    // ------------------------------------------------------------ 文档装载
+
+    fun setDocument(newDoc: CadDocument, fit: Boolean = true) {
+        pdfBitmapPage = -1
+        doc = newDoc
+        renderer.invalidate()
+        undoStack.clear()
+        redoStack.clear()
+        dirty = false
+        draft.clear()
+        measurePoints.clear()
+        setSelected(null)
+        renderer.setOrigin(newDoc.contentBounds()?.center ?: Point2(0.0, 0.0))
+        if (fit) post { fitToView() }
+        invalidate()
+        notifyStatus()
+    }
+
+    fun newBlankDocument() {
+        setDocument(CadDocument())
+        onDocumentChanged?.invoke()
+    }
+
+    // ------------------------------------------------------------ PDF 底图
+
+    fun attachPdf(underlay: PdfUnderlay, page: Int = 0) {
+        pdf?.close()
+        pdf = underlay
+        pdfPage = page.coerceIn(0, underlay.pageCount - 1)
+        pdfScale = 25.4 / 72.0
+        pdfBitmap = null
+        pdfBitmapPage = -1
+        pdfBitmapWidth = 0
+        pdfOrigin = Point2(0.0, 0.0)
+        mode = Mode.PDF_ALIGN
+        fitToView()
+        invalidate()
+        notifyStatus()
+    }
+
+    fun hasPdf(): Boolean = pdf != null
+    fun pdfPageIndex(): Int = pdfPage
+    fun pdfPageCount(): Int = pdf?.pageCount ?: 0
+    fun pdfName(): String? = pdf?.name
+
+    fun setPdfPage(index: Int) {
+        val p = pdf ?: return
+        val i = index.coerceIn(0, p.pageCount - 1)
+        if (i == pdfPage) return
+        pdfPage = i
+        pdfBitmapPage = -1
+        pdfBitmap = null
+        invalidate()
+        notifyStatus()
+    }
+
+    fun nextPdfPage() = setPdfPage(pdfPage + 1)
+    fun prevPdfPage() = setPdfPage(pdfPage - 1)
+
+    fun setPdfAlpha(alpha: Int) {
+        pdfAlpha = alpha.coerceIn(10, 255)
+        invalidate()
+    }
+
+    fun pdfAlphaValue(): Int = pdfAlpha
+
+    /** PDF 底图在世界坐标里的包围盒 */
+    private fun pdfWorldBounds(): Bounds? {
+        val p = pdf ?: return null
+        val (w, h) = p.pageSize(pdfPage)
+        return Bounds(pdfOrigin.x, pdfOrigin.y, pdfOrigin.x + w * pdfScale, pdfOrigin.y + h * pdfScale)
+    }
+
+    fun detachPdf() {
+        pdf?.close()
+        pdf = null
+        pdfBitmap = null
+        pdfBitmapPage = -1
+        pdfPage = 0
+        if (mode == Mode.PDF_ALIGN) mode = Mode.PAN
+        invalidate()
+        notifyStatus()
+    }
+
+    // ------------------------------------------------------------ 视图变换
+
+    fun worldToScreenX(x: Double) = (offsetX + (x - renderer.origin.x) * scale).toFloat()
+    fun worldToScreenY(y: Double) = (offsetY - (y - renderer.origin.y) * scale).toFloat()
+    fun screenToWorldX(x: Float) = renderer.origin.x + (x - offsetX) / scale
+    fun screenToWorldY(y: Float) = renderer.origin.y - (y - offsetY) / scale
+    fun screenToWorld(x: Float, y: Float) = Point2(screenToWorldX(x), screenToWorldY(y))
+
+    fun currentScale(): Double = scale
+
+    fun fitToView() {
+        val d = doc
+        var b = d?.contentBounds()
+        val pb = pdfWorldBounds()
+        if (b == null) b = pb
+        else if (pb != null) b = b.union(pb)
+        if (b == null || width == 0 || height == 0) {
+            // 视图还没测量出来，等 onSizeChanged 再自适应
+            scale = 1.0
+            offsetX = width / 2f
+            offsetY = height / 2f
+            invalidate()
+            return
+        }
+        val pad = 48f
+        val availW = max(1f, width - pad * 2)
+        val availH = max(1f, height - pad * 2)
+        val wWorld = if (b.width > 0) b.width else 1.0
+        val hWorld = if (b.height > 0) b.height else 1.0
+        scale = min(availW / wWorld, availH / hWorld).coerceIn(1e-7, 1e7)
+        offsetX = (width / 2.0).toFloat()
+        offsetY = (height / 2.0).toFloat()
+        // 让内容中心落在屏幕中心
+        renderer.setOrigin(b.center)
+        viewReady = true
+        invalidate()
+        notifyStatus()
+    }
+
+    private fun zoomAt(focusX: Float, focusY: Float, factor: Double) {
+        val wx = screenToWorldX(focusX)
+        val wy = screenToWorldY(focusY)
+        val newScale = (scale * factor).coerceIn(1e-7, 1e7)
+        if (abs(newScale - scale) < 1e-12) return
+        scale = newScale
+        offsetX = (focusX - (wx - renderer.origin.x) * scale).toFloat()
+        offsetY = (focusY + (wy - renderer.origin.y) * scale).toFloat()
+        invalidate()
+        notifyStatus()
+    }
+
+    private fun panBy(dx: Float, dy: Float) {
+        if (mode == Mode.PDF_ALIGN && pdf != null) {
+            pdfOrigin = Point2(pdfOrigin.x - dx / scale, pdfOrigin.y + dy / scale)
+        } else {
+            offsetX += dx
+            offsetY += dy
+        }
+        invalidate()
+    }
+
+    // ------------------------------------------------------------ 绘制
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (!viewReady) fitToView()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawPaint(bgPaint)
+        drawGrid(canvas)
+        drawPdf(canvas)
+
+        val d = doc
+        if (d != null) {
+            canvas.save()
+            canvas.translate(offsetX, offsetY)
+            canvas.scale(scale.toFloat(), -scale.toFloat())
+            drawEntities(canvas, d)
+            drawDraft(canvas)
+            drawOpPreview(canvas)
+            canvas.restore()
+            drawTexts(canvas, d)
+            drawSelectionOverlay(canvas)
+        }
+
+        drawMeasure(canvas)
+        drawCursor(canvas)
+    }
+
+    private fun visibleWorldRect(): RectF {
+        val left = screenToWorldX(0f)
+        val right = screenToWorldX(width.toFloat())
+        val top = screenToWorldY(0f)
+        val bottom = screenToWorldY(height.toFloat())
+        return RectF(left.toFloat(), bottom.toFloat(), right.toFloat(), top.toFloat())
+    }
+
+    private fun drawGrid(canvas: Canvas) {
+        val step = chooseGridStep()
+        if (step <= 0) return
+        val view = visibleWorldRect()
+        val ox = renderer.origin.x
+        val oy = renderer.origin.y
+
+        val startX = Math.floor(view.left / step) * step
+        val startY = Math.floor(view.bottom / step) * step
+        var x = startX
+        var guard = 0
+        while (x <= view.right && guard < 400) {
+            val sx = worldToScreenX(x)
+            val isMajor = abs((x / step).toInt() % 5) == 0
+            canvas.drawLine(sx, 0f, sx, height.toFloat(), if (isMajor) gridMajorPaint else gridMinorPaint)
+            x += step
+            guard++
+        }
+        var y = startY
+        guard = 0
+        while (y <= view.top && guard < 400) {
+            val sy = worldToScreenY(y)
+            val isMajor = abs((y / step).toInt() % 5) == 0
+            canvas.drawLine(0f, sy, width.toFloat(), sy, if (isMajor) gridMajorPaint else gridMinorPaint)
+            y += step
+            guard++
+        }
+        // 原点十字
+        val cx = worldToScreenX(ox)
+        val cy = worldToScreenY(oy)
+        if (cx in -50f..(width + 50f) && cy in -50f..(height + 50f)) {
+            gridMajorPaint.color = Color.parseColor("#4A5568")
+            canvas.drawLine(cx - 16f, cy, cx + 16f, cy, gridMajorPaint)
+            canvas.drawLine(cx, cy - 16f, cx, cy + 16f, gridMajorPaint)
+            gridMajorPaint.color = Color.parseColor("#323843")
+        }
+    }
+
+    /** 网格间距：屏幕上保持在 40~160px 之间，取 1/2/5 × 10^n */
+    private fun chooseGridStep(): Double {
+        var step = 1.0
+        var guard = 0
+        while (step * scale < 40.0 && guard < 60) {
+            step *= 10.0
+            guard++
+        }
+        while (step * scale > 160.0 && guard < 120) {
+            step /= 10.0
+            guard++
+        }
+        // 细分到 1/2/5
+        val candidates = listOf(1.0, 2.0, 5.0)
+        var best = step
+        var bestDiff = Double.MAX_VALUE
+        for (c in candidates) {
+            for (p in -6..6) {
+                val v = c * Math.pow(10.0, p.toDouble())
+                val px = v * scale
+                if (px in 40.0..160.0) {
+                    val diff = abs(px - 80.0)
+                    if (diff < bestDiff) {
+                        bestDiff = diff
+                        best = v
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    private fun drawPdf(canvas: Canvas) {
+        val p = pdf ?: return
+        val bmp = ensurePdfBitmap()
+        if (bmp == null || bmp.isRecycled) return
+        val (pw, ph) = p.pageSize(pdfPage)
+        val left = worldToScreenX(pdfOrigin.x)
+        val right = worldToScreenX(pdfOrigin.x + pw * pdfScale)
+        val top = worldToScreenY(pdfOrigin.y + ph * pdfScale)
+        val bottom = worldToScreenY(pdfOrigin.y)
+        pdfPaint.alpha = pdfAlpha
+        canvas.drawBitmap(bmp, null, RectF(left, top, right, bottom), pdfPaint)
+    }
+
+    private fun ensurePdfBitmap(): Bitmap? {
+        val p = pdf ?: return null
+        val (pw, _) = p.pageSize(pdfPage)
+        val screenWidth = (pw * pdfScale * scale).toInt()
+        val target = screenWidth.coerceIn(480, 3000)
+        val need = pdfBitmap == null || pdfBitmapPage != pdfPage || target > pdfBitmapWidth * 1.6
+        if (need) {
+            pdfBitmap = p.bitmap(pdfPage, target)
+            pdfBitmapPage = pdfPage
+            pdfBitmapWidth = target
+        }
+        return pdfBitmap
+    }
+
+    private fun drawEntities(canvas: Canvas, d: CadDocument) {
+        val view = visibleWorldRect()
+        val minStroke = (1.1f / scale).toFloat()
+        for (e in d.entities) {
+            val layer = d.layerOf(e.layer)
+            if (!layer.visible) continue
+            val b = Geo.boundsOf(e) ?: continue
+            if (!view.intersects(b.minX.toFloat(), b.minY.toFloat(), b.maxX.toFloat(), b.maxY.toFloat())) continue
+            if (e is PointEntity) {
+                // 点图元用固定屏幕尺寸的小圆点表示，避免随缩放消失
+                fillPaint.color = entityColor(e, layer)
+                canvas.drawCircle(
+                    (e.position.x - renderer.origin.x).toFloat(),
+                    (e.position.y - renderer.origin.y).toFloat(),
+                    (2.6f / scale).toFloat(),
+                    fillPaint
+                )
+                continue
+            }
+            val path = renderer.pathFor(e) ?: continue
+            strokePaint.color = entityColor(e, layer)
+            strokePaint.strokeWidth = max(minStroke, (layer.lineWeight * 1.6f / scale).toFloat())
+            canvas.drawPath(path, strokePaint)
+        }
+    }
+
+    private fun entityColor(e: CadEntity, layer: CadLayer): Int {
+        val aci = if (e.colorAci > 0) e.colorAci else layer.colorAci
+        return AciColors.forDarkCanvas(aci)
+    }
+
+    private fun drawTexts(canvas: Canvas, d: CadDocument) {
+        if (scale <= 0) return
+        val view = visibleWorldRect()
+        for (e in d.entities) {
+            if (e !is TextEntity) continue
+            val layer = d.layerOf(e.layer)
+            if (!layer.visible) continue
+            val b = Geo.boundsOf(e) ?: continue
+            if (!view.intersects(b.minX.toFloat(), b.minY.toFloat(), b.maxX.toFloat(), b.maxY.toFloat())) continue
+            val size = (e.height * scale).toFloat()
+            if (size < 4f || size > 4000f) continue
+            textPaint.textSize = size
+            textPaint.color = entityColor(e, layer)
+            val cx = worldToScreenX(e.position.x)
+            val cy = worldToScreenY(e.position.y)
+            canvas.save()
+            canvas.rotate(-e.rotation.toFloat(), cx, cy)
+            canvas.drawText(e.text, cx, cy, textPaint)
+            canvas.restore()
+        }
+    }
+
+    private fun drawSelectionOverlay(canvas: Canvas) {
+        val e = selected ?: return
+        val path = renderer.pathFor(e) ?: return
+        canvas.save()
+        canvas.translate(offsetX, offsetY)
+        canvas.scale(scale.toFloat(), -scale.toFloat())
+        highlightPaint.strokeWidth = (3f / scale).toFloat()
+        canvas.drawPath(path, highlightPaint)
+        canvas.restore()
+    }
+
+    private fun drawDraft(canvas: Canvas) {
+        if (draft.isEmpty()) return
+        val cur = snapWorld ?: cursorWorld
+        previewPaint.strokeWidth = (2f / scale).toFloat()
+        val p = Path()
+        val first = local(draft[0])
+        p.moveTo(first.x.toFloat(), first.y.toFloat())
+        for (i in 1 until draft.size) {
+            val q = local(draft[i])
+            p.lineTo(q.x.toFloat(), q.y.toFloat())
+        }
+        if (cur != null) {
+            val c = local(cur)
+            p.lineTo(c.x.toFloat(), c.y.toFloat())
+        }
+        canvas.drawPath(p, previewPaint)
+
+        // 再按当前工具预览最终形状
+        if (cur != null) {
+            val ghost = ghostPath(cur)
+            if (ghost != null) canvas.drawPath(ghost, previewPaint)
+        }
+        // 已落的点
+        fillPaint.color = Color.parseColor("#29B6F6")
+        for (pt in draft) {
+            val l = local(pt)
+            canvas.drawCircle(l.x.toFloat(), l.y.toFloat(), (4f / scale).toFloat(), fillPaint)
+        }
+    }
+
+    private fun local(p: Point2) = Point2(p.x - renderer.origin.x, p.y - renderer.origin.y)
+
+    /**
+     * 移动 / 复制 的实时预览：按住基点拖到哪，就把原图元的路径平移画到哪。
+     * 旋转、偏移用点击+输入框，不需要拖动预览。
+     */
+    private fun drawOpPreview(canvas: Canvas) {
+        val e = opEntity ?: return
+        val base = opBase ?: return
+        val path = renderer.pathFor(e) ?: return
+        highlightPaint.strokeWidth = (3f / scale).toFloat()
+        canvas.drawPath(path, highlightPaint)
+        if (mode == Mode.MOVE || mode == Mode.COPY) {
+            val cur = snapWorld ?: cursorWorld ?: return
+            previewPaint.strokeWidth = (2f / scale).toFloat()
+            canvas.save()
+            canvas.translate((cur.x - base.x).toFloat(), (cur.y - base.y).toFloat())
+            canvas.drawPath(path, previewPaint)
+            canvas.restore()
+        }
+    }
+
+    private fun ghostPath(cur: Point2): Path? {
+        if (draft.isEmpty()) return null
+        val a = draft[0]
+        return when (mode) {
+            Mode.RECT -> {
+                val x0 = min(a.x, cur.x)
+                val y0 = min(a.y, cur.y)
+                val x1 = max(a.x, cur.x)
+                val y1 = max(a.y, cur.y)
+                Path().apply {
+                    moveTo((x0 - renderer.origin.x).toFloat(), (y0 - renderer.origin.y).toFloat())
+                    lineTo((x1 - renderer.origin.x).toFloat(), (y0 - renderer.origin.y).toFloat())
+                    lineTo((x1 - renderer.origin.x).toFloat(), (y1 - renderer.origin.y).toFloat())
+                    lineTo((x0 - renderer.origin.x).toFloat(), (y1 - renderer.origin.y).toFloat())
+                    close()
+                }
+            }
+            Mode.CIRCLE -> {
+                val r = hypot(cur.x - a.x, cur.y - a.y).toFloat()
+                if (r <= 0f) null else Path().apply {
+                    addCircle((a.x - renderer.origin.x).toFloat(), (a.y - renderer.origin.y).toFloat(), r, Path.Direction.CW)
+                }
+            }
+            Mode.ARC -> {
+                if (draft.size < 2) null else {
+                    val arc = Geo.arcFrom3Points(draft[0], draft[1], cur) ?: return null
+                    val c = local(arc.center)
+                    val r = arc.radius.toFloat()
+                    var sweep = (arc.endAngle - arc.startAngle) % 360.0
+                    if (sweep <= 0) sweep += 360.0
+                    Path().apply {
+                        addArc(
+                            RectF(c.x.toFloat() - r, c.y.toFloat() - r, c.x.toFloat() + r, c.y.toFloat() + r),
+                            arc.startAngle.toFloat(), sweep.toFloat()
+                        )
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun drawMeasure(canvas: Canvas) {
+        if (measurePoints.isEmpty()) return
+        val cur = snapWorld ?: cursorWorld
+        val pts = ArrayList<Point2>(measurePoints)
+        if (cur != null) pts.add(cur)
+        if (pts.size >= 2) {
+            for (i in 0 until pts.size - 1) {
+                val a = pts[i]
+                val b = pts[i + 1]
+                canvas.drawLine(worldToScreenX(a.x), worldToScreenY(a.y), worldToScreenX(b.x), worldToScreenY(b.y), measurePaint)
+                val mx = (worldToScreenX(a.x) + worldToScreenX(b.x)) / 2f
+                val my = (worldToScreenY(a.y) + worldToScreenY(b.y)) / 2f
+                val len = a.distanceTo(b)
+                canvas.drawText(fmtLen(len), mx + 14f, my - 10f, measureTextPaint)
+            }
+            fillPaint.color = Color.parseColor("#00E5FF")
+            for (p in pts) canvas.drawCircle(worldToScreenX(p.x), worldToScreenY(p.y), 5f, fillPaint)
+            if (pts.size >= 3) {
+                val area = Geo.polygonArea(pts)
+                val cx = pts.sumOf { worldToScreenX(it.x).toDouble() }.toFloat() / pts.size
+                val cy = pts.sumOf { worldToScreenY(it.y).toDouble() }.toFloat() / pts.size
+                canvas.drawText(Geo.formatArea(area), cx - 40f, cy, measureTextPaint)
+            }
+        }
+    }
+
+    private fun drawCursor(canvas: Canvas) {
+        val s = snapWorld ?: return
+        val x = worldToScreenX(s.x)
+        val y = worldToScreenY(s.y)
+        measurePaint.color = Color.parseColor("#FFC107")
+        canvas.drawCircle(x, y, 9f, measurePaint)
+        measurePaint.color = Color.parseColor("#00E5FF")
+    }
+
+    private fun fmtLen(v: Double) = Geo.formatLength(v)
+
+    // ------------------------------------------------------------ 触摸
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                lastX = event.x
+                lastY = event.y
+                dragging = false
+                multiTouch = false
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                multiTouch = true
+                dragging = true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2 || scaleDetector.isInProgress) {
+                    multiTouch = true
+                } else {
+                    if (!dragging && (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop)) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        panBy(event.x - lastX, event.y - lastY)
+                    }
+                    lastX = event.x
+                    lastY = event.y
+                }
+                updateCursor(event.x, event.y)
+            }
+
+            MotionEvent.ACTION_UP -> {
+                if (!dragging && !multiTouch) {
+                    handleTap(event.x, event.y)
+                }
+                dragging = false
+                multiTouch = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                updateCursor(event.x, event.y)
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                dragging = false
+                multiTouch = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+        return true
+    }
+
+    private fun updateCursor(x: Float, y: Float) {
+        if (doc == null && pdf == null) return
+        val w = screenToWorld(x, y)
+        val s = findSnap(w)
+        snapWorld = s
+        cursorWorld = w
+        if (draft.isNotEmpty() || mode == Mode.MEASURE) invalidate()
+        notifyStatus(x, y)
+    }
+
+    /** 对象捕捉 */
+    private fun findSnap(world: Point2): Point2? {
+        val d = doc ?: return null
+        val tol = 16.0 / scale
+        var best: Point2? = null
+        var bestD = tol
+        for (e in d.entities) {
+            val layer = d.layerOf(e.layer)
+            if (!layer.visible) continue
+            val b = Geo.boundsOf(e) ?: continue
+            if (b.distanceTo(world) > tol * 2) continue
+            for (p in Geo.snapPoints(e)) {
+                val dist = p.distanceTo(world)
+                if (dist < bestD) {
+                    bestD = dist
+                    best = p
+                }
+            }
+        }
+        return best
+    }
+
+    private fun handleTap(x: Float, y: Float) {
+        val raw = screenToWorld(x, y)
+        val w = snapWorld ?: raw
+        when (mode) {
+            Mode.PAN -> Unit
+
+            Mode.SELECT -> setSelected(pick(raw))
+
+            Mode.ERASE -> {
+                val e = pick(raw) ?: return
+                val d = doc ?: return
+                pushUndo()
+                d.entities.remove(e)
+                if (selected === e) setSelected(null)
+                afterEdit()
+            }
+
+            Mode.LINE -> {
+                draft.add(w)
+                if (draft.size == 2) {
+                    commit { LineEntity(currentLayer, draft[0], draft[1]) }
+                }
+                invalidate()
+            }
+
+            Mode.POLYLINE -> {
+                draft.add(w)
+                invalidate()
+            }
+
+            Mode.RECT -> {
+                draft.add(w)
+                if (draft.size == 2) {
+                    val a = draft[0]
+                    val b = draft[1]
+                    commit {
+                        PolylineEntity(
+                            currentLayer,
+                            listOf(
+                                Point2(a.x, a.y), Point2(b.x, a.y), Point2(b.x, b.y), Point2(a.x, b.y)
+                            ),
+                            closed = true
+                        )
+                    }
+                }
+                invalidate()
+            }
+
+            Mode.CIRCLE -> {
+                draft.add(w)
+                if (draft.size == 2) {
+                    val r = draft[0].distanceTo(draft[1])
+                    if (r > 1e-9) {
+                        commit { CircleEntity(currentLayer, draft[0], r) }
+                    } else {
+                        draft.clear()
+                        invalidate()
+                    }
+                }
+                invalidate()
+            }
+
+            Mode.ARC -> {
+                draft.add(w)
+                if (draft.size == 3) {
+                    val arc = Geo.arcFrom3Points(draft[0], draft[1], draft[2])
+                    if (arc != null) {
+                        commit { arc.copy(layer = currentLayer) }
+                    } else {
+                        draft.clear()
+                        invalidate()
+                        notifyHint("三点共线，无法生成圆弧")
+                    }
+                }
+                invalidate()
+            }
+
+            Mode.TEXT -> onTextRequest?.invoke(w)
+
+            Mode.MEASURE -> {
+                measurePoints.add(w)
+                if (measurePoints.size > 3) measurePoints.clear()
+                invalidate()
+            }
+
+            Mode.PDF_ALIGN -> Unit
+
+            Mode.MOVE, Mode.COPY -> {
+                if (opEntity == null) {
+                    val e = pick(raw)
+                    if (e == null) {
+                        notifyHint("先点选要${if (mode == Mode.MOVE) "移动" else "复制"}的图元")
+                    } else {
+                        opEntity = e
+                        opBase = null
+                        notifyHint("已选中，点一下基点")
+                        onSelectionChanged?.invoke(e)
+                    }
+                } else if (opBase == null) {
+                    opBase = w
+                    notifyHint("再点目标位置")
+                } else {
+                    val base = opBase!!
+                    applyMove(w.x - base.x, w.y - base.y, copy = mode == Mode.COPY)
+                }
+                invalidate()
+            }
+
+            Mode.ROTATE -> {
+                if (opEntity == null) {
+                    val e = pick(raw)
+                    if (e == null) {
+                        notifyHint("先点选要旋转的图元")
+                    } else {
+                        opEntity = e
+                        opBase = null
+                        notifyHint("已选中，点一下旋转中心")
+                        onSelectionChanged?.invoke(e)
+                    }
+                } else if (opBase == null) {
+                    opBase = w
+                    val e = opEntity!!
+                    val c = opBase!!
+                    notifyHint("输入旋转角度")
+                    onAngleRequest?.invoke(e, c)
+                }
+                invalidate()
+            }
+
+            Mode.OFFSET -> {
+                if (opEntity == null) {
+                    val e = pick(raw)
+                    if (e == null) {
+                        notifyHint("先点选要偏移的图元")
+                    } else {
+                        opEntity = e
+                        opSide = null
+                        notifyHint("再点一下要偏移到的那一侧")
+                        onSelectionChanged?.invoke(e)
+                    }
+                } else {
+                    opSide = w
+                    val e = opEntity!!
+                    notifyHint("输入偏移距离")
+                    onOffsetRequest?.invoke(e, w)
+                }
+                invalidate()
+            }
+        }
+    }
+
+    /** 平移图元；copy=true 时保留原图元，生成一个副本 */
+    fun applyMove(dx: Double, dy: Double, copy: Boolean) {
+        val e = opEntity ?: return
+        val d = doc ?: return
+        if (abs(dx) < 1e-9 && abs(dy) < 1e-9) {
+            resetOp()
+            return
+        }
+        pushUndo()
+        val moved = Geo.translate(e, dx, dy)
+        if (copy) {
+            d.entities.add(moved)
+        } else {
+            val i = d.entities.indexOf(e)
+            if (i >= 0) d.entities[i] = moved
+        }
+        resetOp()
+        afterEdit()
+    }
+
+    /** 绕基点旋转（逆时针为正，单位度） */
+    fun applyRotate(angleDeg: Double) {
+        val e = opEntity ?: return
+        val c = opBase ?: return
+        val d = doc ?: return
+        if (abs(angleDeg) < 1e-9) {
+            resetOp()
+            return
+        }
+        pushUndo()
+        val rotated = Geo.rotate(e, c, angleDeg)
+        val i = d.entities.indexOf(e)
+        if (i >= 0) d.entities[i] = rotated
+        resetOp()
+        afterEdit()
+    }
+
+    /** 偏移：以 opSide 决定方向，生成一条平行副本（保留原图元） */
+    fun applyOffset(distance: Double) {
+        val e = opEntity ?: return
+        val side = opSide ?: return
+        val d = doc ?: return
+        val offset = Geo.offsetEntity(e, distance, side)
+        if (offset == null) {
+            notifyHint("该图元不支持偏移，或距离超出范围")
+            resetOp()
+            invalidate()
+            return
+        }
+        pushUndo()
+        d.entities.add(offset)
+        resetOp()
+        afterEdit()
+    }
+
+    private fun resetOp() {
+        opEntity = null
+        opBase = null
+        opSide = null
+        invalidate()
+    }
+
+    private fun commit(make: () -> CadEntity) {
+        val d = doc ?: return
+        pushUndo()
+        d.entities.add(make())
+        draft.clear()
+        afterEdit()
+    }
+
+    private fun pushUndo() {
+        val d = doc ?: return
+        undoStack.addLast(d.deepCopy())
+        if (undoStack.size > 50) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
+    private fun afterEdit() {
+        dirty = true
+        invalidate()
+        notifyStatus()
+        onDocumentChanged?.invoke()
+    }
+
+    fun undo(): Boolean {
+        val d = doc ?: return false
+        val prev = undoStack.removeLastOrNull() ?: return false
+        redoStack.addLast(d.deepCopy())
+        doc = prev
+        renderer.invalidate()
+        setSelected(null)
+        dirty = true
+        invalidate()
+        notifyStatus()
+        onDocumentChanged?.invoke()
+        return true
+    }
+
+    fun redo(): Boolean {
+        val d = doc ?: return false
+        val next = redoStack.removeLastOrNull() ?: return false
+        undoStack.addLast(d.deepCopy())
+        doc = next
+        renderer.invalidate()
+        setSelected(null)
+        dirty = true
+        invalidate()
+        notifyStatus()
+        onDocumentChanged?.invoke()
+        return true
+    }
+
+    fun canUndo() = undoStack.isNotEmpty()
+    fun canRedo() = redoStack.isNotEmpty()
+
+    /** 点选：容差按屏幕 14px 折算 */
+    private fun pick(world: Point2): CadEntity? {
+        val d = doc ?: return null
+        val tol = 14.0 / scale
+        var best: CadEntity? = null
+        var bestD = tol
+        for (i in d.entities.indices.reversed()) {
+            val e = d.entities[i]
+            val layer = d.layerOf(e.layer)
+            if (!layer.visible || layer.locked) continue
+            val b = Geo.boundsOf(e) ?: continue
+            if (b.distanceTo(world) > tol) continue
+            val dist = Geo.distanceTo(e, world)
+            if (dist < bestD) {
+                bestD = dist
+                best = e
+            }
+        }
+        return best
+    }
+
+    private fun setSelected(e: CadEntity?) {
+        selected = e
+        invalidate()
+        onSelectionChanged?.invoke(e)
+    }
+
+    fun selectedEntity(): CadEntity? = selected
+
+    fun deleteSelected() {
+        val e = selected ?: return
+        val d = doc ?: return
+        pushUndo()
+        d.entities.remove(e)
+        setSelected(null)
+        afterEdit()
+    }
+
+    fun changeSelectedLayer(layer: String) {
+        val e = selected ?: return
+        val d = doc ?: return
+        pushUndo()
+        val i = d.entities.indexOf(e)
+        if (i >= 0) d.entities[i] = e.withLayer(layer)
+        setSelected(d.entities.getOrNull(i))
+        afterEdit()
+    }
+
+    fun changeSelectedColor(aci: Int) {
+        val e = selected ?: return
+        val d = doc ?: return
+        pushUndo()
+        val i = d.entities.indexOf(e)
+        if (i >= 0) d.entities[i] = e.withColor(aci)
+        setSelected(d.entities.getOrNull(i))
+        afterEdit()
+    }
+
+    /** 由 MainActivity 在文字对话框确认后调用 */
+    fun addText(at: Point2, text: String, height: Double = 0.0) {
+        val d = doc ?: return
+        if (text.isBlank()) return
+        val h = if (height > 0) height else defaultTextHeight()
+        pushUndo()
+        d.entities.add(TextEntity(currentLayer, at, h, text))
+        draft.clear()
+        afterEdit()
+    }
+
+    private fun defaultTextHeight(): Double {
+        // 默认文字高度 ≈ 屏幕上 26px 对应的世界尺寸
+        val h = 26.0 / scale
+        return h.coerceIn(0.5, 5000.0)
+    }
+
+    fun finishPolyline() {
+        if (draft.size >= 2) {
+            val pts = ArrayList(draft)
+            commit { PolylineEntity(currentLayer, pts, closed = false) }
+        } else {
+            draft.clear()
+            invalidate()
+        }
+    }
+
+    fun cancelDraft() {
+        draft.clear()
+        measurePoints.clear()
+        opEntity = null
+        opBase = null
+        opSide = null
+        snapWorld = null
+        invalidate()
+    }
+
+    fun setMode(m: Mode) {
+        if (m == mode) return
+        draft.clear()
+        opEntity = null
+        opBase = null
+        opSide = null
+        if (m != Mode.MEASURE) measurePoints.clear()
+        if (m != Mode.SELECT) setSelected(null)
+        mode = m
+        invalidate()
+        notifyStatus()
+    }
+
+    fun addLayer(name: String, colorAci: Int = 7): CadLayer? {
+        val d = doc ?: return null
+        if (d.layers.containsKey(name)) return null
+        val l = CadLayer(name, colorAci)
+        d.layers[name] = l
+        invalidate()
+        onDocumentChanged?.invoke()
+        return l
+    }
+
+    fun toggleLayerVisible(name: String) {
+        val d = doc ?: return
+        val l = d.layers[name] ?: return
+        d.layers[name] = l.copy(visible = !l.visible)
+        dirty = true
+        invalidate()
+        notifyStatus()
+    }
+
+    fun refreshLayers() {
+        invalidate()
+        notifyStatus()
+    }
+
+    fun dropHistory() {
+        undoStack.clear()
+        redoStack.clear()
+    }
+
+    fun markSaved() {
+        dirty = false
+        notifyStatus()
+        onDocumentChanged?.invoke()
+    }
+
+    // ------------------------------------------------------------ 状态栏
+
+    private var lastTouchWorld: Point2? = null
+
+    private fun notifyStatus(x: Float? = null, y: Float? = null) {
+        if (x != null && y != null) lastTouchWorld = screenToWorld(x, y)
+        onStatus?.invoke(buildStatus())
+    }
+
+    private fun buildStatus(): String {
+        val d = doc
+        val sb = StringBuilder()
+        val p = lastTouchWorld
+        if (p != null) {
+            sb.append(String.format(Locale.US, "X %.2f  Y %.2f", p.x, p.y))
+        } else {
+            sb.append("—")
+        }
+        sb.append("   比例 1:").append(formatScale())
+        if (d != null) {
+            sb.append("   图元 ").append(d.entities.size)
+        }
+        val pdfName = pdf?.name
+        if (pdfName != null) {
+            sb.append("   PDF ").append(pdfPage + 1).append("/").append(pdf?.pageCount ?: 0)
+        }
+        if (measurePoints.size == 2) {
+            val len = measurePoints[0].distanceTo(measurePoints[1])
+            sb.append("   距离 ").append(Geo.formatLength(len))
+        } else if (measurePoints.size == 3) {
+            sb.append("   面积 ").append(Geo.formatArea(Geo.polygonArea(measurePoints)))
+        }
+        return sb.toString()
+    }
+
+    private fun formatScale(): String {
+        if (scale <= 0) return "—"
+        val v = 1.0 / scale
+        return if (v >= 1) String.format(Locale.US, "%.0f", v)
+        else String.format(Locale.US, "1/%.1f", 1.0 / v)
+    }
+
+    private var hintCallback: ((String) -> Unit)? = null
+
+    fun setHintCallback(cb: (String) -> Unit) {
+        hintCallback = cb
+    }
+
+    private fun notifyHint(msg: String) {
+        hintCallback?.invoke(msg)
+    }
+}

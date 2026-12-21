@@ -1,0 +1,111 @@
+package com.hongqi.cadtouch.render
+
+import android.graphics.Paint
+import android.graphics.Path
+import com.hongqi.cadtouch.model.ArcEntity
+import com.hongqi.cadtouch.model.CadEntity
+import com.hongqi.cadtouch.model.CircleEntity
+import com.hongqi.cadtouch.model.LineEntity
+import com.hongqi.cadtouch.model.Point2
+import com.hongqi.cadtouch.model.PointEntity
+import com.hongqi.cadtouch.model.PolylineEntity
+import com.hongqi.cadtouch.model.TextEntity
+import java.util.IdentityHashMap
+
+/**
+ * 图元路径构建与缓存。
+ * 路径坐标以 (origin) 为原点，避免大坐标（如大地坐标 3000000+）在 float 上丢精度。
+ * 缓存基于对象身份（IdentityHashMap）：图元不可变，身份稳定，编辑后新对象自然失效。
+ */
+class CadRenderer {
+
+    private val cache = IdentityHashMap<CadEntity, Path>()
+
+    var origin: Point2 = Point2(0.0, 0.0)
+        private set
+
+    fun setOrigin(o: Point2) {
+        if (o.x == origin.x && o.y == origin.y) return
+        origin = o
+        cache.clear()
+    }
+
+    fun invalidate() {
+        cache.clear()
+    }
+
+    fun pathFor(e: CadEntity): Path? {
+        cache[e]?.let { return it }
+        val p = build(e) ?: return null
+        cache[e] = p
+        return p
+    }
+
+    private fun local(p: Point2) = Point2(p.x - origin.x, p.y - origin.y)
+
+    private fun build(e: CadEntity): Path? = when (e) {
+        is LineEntity -> {
+            val a = local(e.start)
+            val b = local(e.end)
+            Path().apply {
+                moveTo(a.x.toFloat(), a.y.toFloat())
+                lineTo(b.x.toFloat(), b.y.toFloat())
+            }
+        }
+
+        is PointEntity -> {
+            val a = local(e.position)
+            Path().apply {
+                moveTo(a.x.toFloat(), a.y.toFloat())
+                lineTo(a.x.toFloat() + 0.01f, a.y.toFloat())
+            }
+        }
+
+        is PolylineEntity -> {
+            if (e.points.size < 2) null else Path().apply {
+                val first = local(e.points[0])
+                moveTo(first.x.toFloat(), first.y.toFloat())
+                for (i in 1 until e.points.size) {
+                    val q = local(e.points[i])
+                    lineTo(q.x.toFloat(), q.y.toFloat())
+                }
+                if (e.closed) close()
+            }
+        }
+
+        is CircleEntity -> {
+            val c = local(e.center)
+            val r = e.radius.toFloat()
+            if (r <= 0f) null else Path().apply {
+                addCircle(c.x.toFloat(), c.y.toFloat(), r, Path.Direction.CW)
+            }
+        }
+
+        is ArcEntity -> {
+            val c = local(e.center)
+            val r = e.radius.toFloat()
+            if (r <= 0f) null else Path().apply {
+                val oval = android.graphics.RectF(c.x.toFloat() - r, c.y.toFloat() - r, c.x.toFloat() + r, c.y.toFloat() + r)
+                var sweep = (e.endAngle - e.startAngle) % 360.0
+                if (sweep <= 0.0) sweep += 360.0
+                // Y 轴翻转后，canvas 角度方向与数学角度一致，直接使用
+                addArc(oval, e.startAngle.toFloat(), sweep.toFloat())
+            }
+        }
+
+        is TextEntity -> null // 文字在屏幕空间单独绘制
+    }
+
+    /** 生成一条可复用的画笔（避免每帧 new） */
+    fun strokePaint(color: Int, widthPx: Float, dashed: Boolean = false): Paint =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            this.color = color
+            strokeWidth = widthPx
+            if (dashed) {
+                pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f)
+            }
+        }
+}

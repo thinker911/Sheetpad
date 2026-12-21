@@ -1,0 +1,508 @@
+package com.hongqi.cadtouch.io
+
+import com.hongqi.cadtouch.model.ArcEntity
+import com.hongqi.cadtouch.model.CadDocument
+import com.hongqi.cadtouch.model.CadEntity
+import com.hongqi.cadtouch.model.CadLayer
+import com.hongqi.cadtouch.model.CircleEntity
+import com.hongqi.cadtouch.model.Geo
+import com.hongqi.cadtouch.model.LineEntity
+import com.hongqi.cadtouch.model.Point2
+import com.hongqi.cadtouch.model.PointEntity
+import com.hongqi.cadtouch.model.PolylineEntity
+import com.hongqi.cadtouch.model.TextEntity
+import com.hongqi.cadtouch.model.normalizeDeg
+import java.io.File
+import java.nio.charset.Charset
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+
+/**
+ * DXF 解析器（纯 Kotlin，无第三方依赖，可在手机上离线跑）。
+ *
+ * 支持版本：AC1009 ~ AC1032 的常见图元子集
+ * 图元：LINE / POINT / LWPOLYLINE / POLYLINE+VERTEX / CIRCLE / ARC /
+ *      TEXT / MTEXT / SOLID / 3DFACE / ELLIPSE(离散) / SPLINE(按控制点离散) /
+ *      INSERT(展开为实体) / DIMENSION(按匿名块展开)
+ *
+ * 未实现（会在 warnings 中提示）：HATCH 填充、真实颜色(420)、线型虚线段、
+ * LWPOLYLINE 的凸度(bulge)圆弧、属性块 ATTRIB。
+ */
+class DxfReader {
+
+    private data class G(val code: Int, val value: String)
+
+    private class Cursor(private val lines: List<String>) {
+        private var i = 0
+
+        fun next(): G? {
+            while (i + 1 < lines.size) {
+                val codeText = lines[i].trim()
+                val value = lines[i + 1]
+                i += 2
+                val code = codeText.toIntOrNull() ?: continue
+                return G(code, value.trim())
+            }
+            return null
+        }
+    }
+
+    private val blocks = LinkedHashMap<String, List<CadEntity>>()
+    private val warnings = LinkedHashSet<String>()
+    private var expandedCount = 0
+    private val maxExpanded = 400_000
+
+    fun readFile(file: File): CadDocument {
+        val bytes = file.readBytes()
+        return readText(decode(bytes), file.name)
+    }
+
+    fun readText(text: String, name: String? = null): CadDocument {
+        val doc = CadDocument()
+        doc.sourceName = name
+        doc.sourceFormat = "DXF"
+        val cur = Cursor(text.split('\n').map { it.trimEnd('\r') })
+
+        while (true) {
+            val g = cur.next() ?: break
+            if (g.code != 0 || g.value != "SECTION") continue
+            val nameGroup = cur.next() ?: break
+            val section = nameGroup.value.uppercase()
+            when (section) {
+                "HEADER" -> readHeader(cur, doc)
+                "TABLES" -> readTables(cur, doc)
+                "BLOCKS" -> readBlocks(cur)
+                "ENTITIES" -> readEntities(cur, doc)
+                else -> skipSection(cur)
+            }
+        }
+
+        doc.ensureLayerRefs()
+        if (!doc.layers.containsKey("0")) doc.layers["0"] = CadLayer("0")
+        return doc
+    }
+
+    fun collectedWarnings(): List<String> = warnings.toList()
+
+    // ---------------------------------------------------------------- 解码
+
+    /**
+     * 解码：DXF 2007+ 名义上是 UTF-8，2004 及更早按 $DWGCODEPAGE。
+     * 坑在于 LibreDWG 从 DWG 转出的 DXF 常见「AC1021 版本号 + ANSI_936 代码页」的组合，
+     * 此时只认版本号就会把 GBK 中文读成乱码，所以先按 $DWGCODEPAGE 定，再拿 UTF-8 兜底。
+     * 探测手段是用 ISO-8859-1 做无损字节映射扫 header —— 这一步不会破坏任何字节。
+     */
+    private fun decode(bytes: ByteArray): String {
+        val latin = String(bytes, Charsets.ISO_8859_1)
+        val cpText = scanTagValue(latin, "\$DWGCODEPAGE")?.uppercase() ?: ""
+        val acadVer = scanTagValue(latin, "\$ACADVER")?.uppercase() ?: ""
+
+        val ordered = ArrayList<Charset>()
+        when {
+            cpText.contains("936") || cpText.contains("GB2312") || cpText.contains("EUC-CN") ->
+                addCharset(ordered, "GBK")
+            cpText.contains("950") || cpText.contains("BIG5") -> addCharset(ordered, "Big5")
+            cpText.contains("932") || cpText.contains("SHIFT") -> addCharset(ordered, "Shift_JIS")
+            cpText.contains("949") -> addCharset(ordered, "EUC-KR")
+            cpText.contains("1252") || cpText.contains("1250") || cpText.contains("1251") ||
+                cpText.contains("1253") || cpText.contains("1254") || cpText.contains("1255") ||
+                cpText.contains("1256") || cpText.contains("1257") || cpText.contains("1258") ->
+                addCharset(ordered, "windows-1252")
+        }
+        // DXF 2007（AC1021）起官方约定 UTF-8
+        if (acadVer >= "AC1021") addCharset(ordered, "UTF-8")
+        addCharset(ordered, "UTF-8")
+        addCharset(ordered, "GBK")
+
+        var best: String? = null
+        var fewestBad = Int.MAX_VALUE
+        for (cs in ordered) {
+            val text = runCatching { String(bytes, cs) }.getOrNull() ?: continue
+            val bad = text.count { it == '\uFFFD' }
+            if (bad == 0) return text
+            if (bad < fewestBad) {
+                fewestBad = bad
+                best = text
+            }
+        }
+        return best ?: String(bytes, Charsets.UTF_8)
+    }
+
+    private fun addCharset(list: MutableList<Charset>, name: String) {
+        val cs = runCatching { Charset.forName(name) }.getOrNull() ?: return
+        if (list.none { it.name().equals(cs.name(), ignoreCase = true) }) list.add(cs)
+    }
+
+    /** 在无损文本里找某个 header 变量后面那行的值，例如 $DWGCODEPAGE -> ANSI_936 */
+    private fun scanTagValue(text: String, tag: String): String? {
+        var from = 0
+        while (true) {
+            val i = text.indexOf(tag, from)
+            if (i < 0) return null
+            val codeEnd = text.indexOf('\n', i)
+            if (codeEnd < 0) return null
+            var valueEnd = text.indexOf('\n', codeEnd + 1)
+            if (valueEnd < 0) valueEnd = text.length
+            val value = text.substring(codeEnd + 1, valueEnd).trim()
+            if (value.isNotEmpty()) return value
+            from = valueEnd
+        }
+    }
+
+    // ---------------------------------------------------------------- HEADER
+
+    private fun readHeader(c: Cursor, doc: CadDocument) {
+        var expectUnits = false
+        while (true) {
+            val g = c.next() ?: return
+            if (g.code == 0 && g.value == "ENDSEC") return
+            if (g.code == 9) {
+                expectUnits = g.value == "\$INSUNITS"
+            } else if (expectUnits) {
+                g.value.toIntOrNull()?.let { doc.units = it }
+                expectUnits = false
+            }
+        }
+    }
+
+    private fun skipSection(c: Cursor) {
+        while (true) {
+            val g = c.next() ?: return
+            if (g.code == 0 && g.value == "ENDSEC") return
+        }
+    }
+
+    // ---------------------------------------------------------------- TABLES
+
+    private fun readTables(c: Cursor, doc: CadDocument) {
+        var record: MutableList<G>? = null
+        while (true) {
+            val g = c.next() ?: return
+            if (g.code == 0) {
+                record?.let { applyLayerRecord(it, doc) }
+                record = when (g.value) {
+                    "LAYER" -> mutableListOf()
+                    "ENDSEC" -> return
+                    else -> null
+                }
+            } else {
+                record?.add(g)
+            }
+        }
+    }
+
+    private fun applyLayerRecord(rec: List<G>, doc: CadDocument) {
+        val name = rec.firstOrNull { it.code == 2 }?.value ?: return
+        val rawColor = rec.firstOrNull { it.code == 62 }?.value?.toIntOrNull() ?: 7
+        val flags = rec.firstOrNull { it.code == 70 }?.value?.toIntOrNull() ?: 0
+        val lw = rec.firstOrNull { it.code == 370 }?.value?.toIntOrNull()
+            ?.let { if (it < 0) 0.25f else it / 100f } ?: 0.25f
+        doc.layers[name] = CadLayer(
+            name = name,
+            colorAci = abs(rawColor).coerceIn(1, 255),
+            visible = rawColor >= 0 && (flags and 1) == 0,
+            locked = (flags and 4) != 0,
+            lineWeight = lw
+        )
+    }
+
+    // ---------------------------------------------------------------- BLOCKS
+
+    private fun readBlocks(c: Cursor) {
+        var type = ""
+        var rec: MutableList<G>? = null
+        var blockName: String? = null
+        val acc = ArrayList<CadEntity>()
+
+        fun flush() {
+            val r = rec ?: return
+            if (r.isEmpty()) return
+            when (type) {
+                "BLOCK" -> {
+                    blockName = r.firstOrNull { it.code == 2 }?.value?.uppercase()
+                    acc.clear()
+                }
+                "ENDBLK" -> {
+                    blockName?.let { blocks[it] = acc.toList() }
+                    blockName = null
+                    acc.clear()
+                }
+                else -> acc.addAll(parseEntities(type, r))
+            }
+        }
+
+        while (true) {
+            val g = c.next() ?: return
+            if (g.code == 0) {
+                flush()
+                if (g.value == "ENDSEC") return
+                type = g.value
+                rec = mutableListOf()
+            } else {
+                rec?.add(g)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- ENTITIES
+
+    private fun readEntities(c: Cursor, doc: CadDocument) {
+        var type = ""
+        var rec: MutableList<G>? = null
+        var polyHeader: List<G>? = null
+        val vertices = ArrayList<List<G>>()
+        var skipAttribs = false
+
+        fun finishPolyline() {
+            val h = polyHeader ?: return
+            val layer = h.firstOrNull { it.code == 8 }?.value ?: "0"
+            val color = h.firstOrNull { it.code == 62 }?.value?.toIntOrNull()?.let { abs(it) } ?: -1
+            val flags = h.firstOrNull { it.code == 70 }?.value?.toIntOrNull() ?: 0
+            val pts = ArrayList<Point2>(vertices.size)
+            for (v in vertices) {
+                val x = v.firstOrNull { it.code == 10 }?.value?.toDoubleOrNull() ?: continue
+                val y = v.firstOrNull { it.code == 20 }?.value?.toDoubleOrNull() ?: continue
+                pts.add(Point2(x, y))
+            }
+            if (pts.size >= 2) {
+                doc.entities.add(PolylineEntity(layer, pts, (flags and 1) != 0, color))
+            }
+            polyHeader = null
+            vertices.clear()
+        }
+
+        fun flush() {
+            val r = rec ?: return
+            if (r.isEmpty()) return
+            when (type) {
+                "VERTEX" -> if (polyHeader != null) vertices.add(r)
+                "SEQEND" -> {
+                    finishPolyline()
+                    skipAttribs = false
+                }
+                "POLYLINE" -> {
+                    finishPolyline()
+                    polyHeader = r
+                }
+                "ATTRIB" -> Unit
+                else -> doc.entities.addAll(parseEntities(type, r))
+            }
+            if (type == "INSERT") {
+                val hasAttribs = (r.firstOrNull { it.code == 66 }?.value?.toIntOrNull() ?: 0) != 0
+                if (hasAttribs) skipAttribs = true
+            }
+        }
+
+        while (true) {
+            val g = c.next() ?: break
+            if (g.code == 0) {
+                flush()
+                if (g.value == "ENDSEC") break
+                type = g.value.uppercase()
+                rec = mutableListOf()
+            } else {
+                rec?.add(g)
+            }
+        }
+        finishPolyline()
+    }
+
+    // ---------------------------------------------------------------- 图元工厂
+
+    private fun parseEntities(type: String, g: List<G>): List<CadEntity> {
+        val byLayer = g.firstOrNull { it.code == 8 }?.value ?: "0"
+        val colorAci = g.firstOrNull { it.code == 62 }?.value?.toIntOrNull()?.let { abs(it) } ?: -1
+        val handle = g.firstOrNull { it.code == 5 }?.value
+
+        fun d(code: Int, def: Double = 0.0) =
+            g.firstOrNull { it.code == code }?.value?.toDoubleOrNull() ?: def
+
+        fun i(code: Int, def: Int = 0) =
+            g.firstOrNull { it.code == code }?.value?.toIntOrNull() ?: def
+
+        fun s(code: Int) = g.firstOrNull { it.code == code }?.value
+
+        return when (type) {
+            "LINE" -> listOf(
+                LineEntity(byLayer, Point2(d(10), d(20)), Point2(d(11), d(21)), colorAci, handle)
+            )
+
+            "POINT" -> listOf(PointEntity(byLayer, Point2(d(10), d(20)), colorAci, handle))
+
+            "CIRCLE" -> {
+                val r = d(40)
+                if (r <= 0) emptyList()
+                else listOf(CircleEntity(byLayer, Point2(d(10), d(20)), r, colorAci, handle))
+            }
+
+            "ARC" -> {
+                val r = d(40)
+                if (r <= 0) emptyList()
+                else listOf(
+                    ArcEntity(byLayer, Point2(d(10), d(20)), r, d(50), d(51), colorAci, handle)
+                )
+            }
+
+            "LWPOLYLINE" -> {
+                val pts = ArrayList<Point2>()
+                var x: Double? = null
+                for (item in g) {
+                    when (item.code) {
+                        10 -> x = item.value.toDoubleOrNull()
+                        20 -> {
+                            val y = item.value.toDoubleOrNull()
+                            if (x != null && y != null) pts.add(Point2(x!!, y))
+                        }
+                    }
+                }
+                if (pts.size >= 2) {
+                    listOf(PolylineEntity(byLayer, pts, (i(70) and 1) != 0, colorAci, handle))
+                } else emptyList()
+            }
+
+            "POLYLINE" -> emptyList() // 由调用方状态机处理
+
+            "SOLID", "3DFACE" -> {
+                val p3 = Point2(d(12), d(22))
+                val p4 = Point2(d(13), d(23))
+                val pts = listOf(
+                    Point2(d(10), d(20)),
+                    Point2(d(11), d(21)),
+                    if (d(13) == 0.0 && d(23) == 0.0) p3 else p4,
+                    p3
+                ).distinct()
+                if (pts.size >= 3) listOf(PolylineEntity(byLayer, pts, true, colorAci, handle))
+                else emptyList()
+            }
+
+            "TEXT" -> {
+                val content = s(1) ?: ""
+                val h = d(40, 2.5).let { if (it <= 0) 2.5 else it }
+                listOf(
+                    TextEntity(byLayer, Point2(d(10), d(20)), h, content, d(50), colorAci, handle)
+                )
+            }
+
+            "MTEXT" -> {
+                val sb = StringBuilder()
+                for (item in g) {
+                    if (item.code == 3) sb.append(item.value)
+                }
+                g.firstOrNull { it.code == 1 }?.let { sb.append(it.value) }
+                val h = d(40, 2.5).let { if (it <= 0) 2.5 else it }
+                val text = cleanMText(sb.toString())
+                if (text.isBlank()) emptyList()
+                else listOf(
+                    TextEntity(byLayer, Point2(d(10), d(20)), h, text, d(50), colorAci, handle)
+                )
+            }
+
+            "ELLIPSE" -> {
+                val cx = d(10)
+                val cy = d(20)
+                val mx = d(11)
+                val my = d(21)
+                val ratio = d(40, 1.0).let { if (it <= 0) 1.0 else it }
+                val start = d(41, 0.0)
+                val end = d(42, Math.PI * 2)
+                val majorLen = kotlin.math.hypot(mx, my)
+                if (majorLen <= 0) emptyList() else {
+                    val rot = kotlin.math.atan2(my, mx)
+                    val steps = 72
+                    val pts = ArrayList<Point2>(steps + 1)
+                    var span = end - start
+                    if (span <= 0) span += Math.PI * 2
+                    for (k in 0..steps) {
+                        val t = start + span * k / steps
+                        val px = majorLen * cos(t)
+                        val py = majorLen * ratio * sin(t)
+                        pts.add(
+                            Point2(
+                                cx + px * cos(rot) - py * sin(rot),
+                                cy + px * sin(rot) + py * cos(rot)
+                            )
+                        )
+                    }
+                    val closed = abs(span - Math.PI * 2) < 1e-3
+                    listOf(PolylineEntity(byLayer, pts, closed, colorAci, handle))
+                }
+            }
+
+            "SPLINE" -> {
+                val ctrl = ArrayList<Point2>()
+                val fit = ArrayList<Point2>()
+                var x: Double? = null
+                for (item in g) {
+                    when (item.code) {
+                        10 -> x = item.value.toDoubleOrNull()
+                        20 -> {
+                            val y = item.value.toDoubleOrNull()
+                            if (x != null && y != null) ctrl.add(Point2(x!!, y))
+                        }
+                        11 -> x = item.value.toDoubleOrNull()
+                        21 -> {
+                            val y = item.value.toDoubleOrNull()
+                            if (x != null && y != null) fit.add(Point2(x!!, y))
+                        }
+                    }
+                }
+                val src = if (ctrl.size >= 2) ctrl else fit
+                if (src.size >= 2) listOf(PolylineEntity(byLayer, src, false, colorAci, handle))
+                else emptyList()
+            }
+
+            "INSERT", "DIMENSION" -> expandBlock(byLayer, g)
+
+            else -> {
+                if (type !in SILENT_TYPES) warnings.add("跳过不支持图元：$type")
+                emptyList()
+            }
+        }
+    }
+
+    private fun expandBlock(insertLayer: String, g: List<G>): List<CadEntity> {
+        fun dd(code: Int, def: Double = 0.0) =
+            g.firstOrNull { it.code == code }?.value?.toDoubleOrNull() ?: def
+
+        val name = g.firstOrNull { it.code == 2 }?.value?.uppercase() ?: return emptyList()
+        val def = blocks[name] ?: return emptyList()
+        val sx = dd(41, 1.0).let { if (it == 0.0) 1.0 else it }
+        val sy = dd(42, 1.0).let { if (it == 0.0) 1.0 else it }
+        val rot = Math.toRadians(dd(50))
+        val tx = dd(10)
+        val ty = dd(20)
+        if (expandedCount + def.size > maxExpanded) {
+            warnings.add("块参照过多，已截断：$name")
+            return emptyList()
+        }
+        expandedCount += def.size
+        return def.map { e ->
+            val t = Geo.transform(e, sx, sy, rot, tx, ty)
+            when {
+                e.layer == "0" -> t.withLayer(insertLayer)
+                else -> t
+            }
+        }
+    }
+
+    private fun cleanMText(raw: String): String {
+        var s = raw
+        // 段落符 \P → 换行
+        s = s.replace("\\P", "\n").replace("\\p", "\n")
+        // 去掉字体/颜色等格式串，如 \fSimSun|b0|i0|c134|p2;
+        s = Regex("\\\\[A-Za-z][^;\\\\{}]*;").replace(s, "")
+        // 去掉堆叠与花括号
+        s = s.replace("{", "").replace("}", "")
+        s = s.replace("\\~", " ").replace("\\{", "{").replace("\\}", "}")
+        return s.trim()
+    }
+
+    private companion object {
+        val SILENT_TYPES = setOf(
+            "HATCH", "VIEWPORT", "ATTDEF", "SEQEND", "VERTEX", "BLOCK", "ENDBLK",
+            "ENDSEC", "SECTION", "TABLE", "ENDTAB", "LAYER", "STYLE", "LTYPE"
+        )
+    }
+}

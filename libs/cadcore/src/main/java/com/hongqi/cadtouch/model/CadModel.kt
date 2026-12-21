@@ -1,0 +1,272 @@
+package com.hongqi.cadtouch.model
+
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * 不依赖 Android 的 CAD 数据模型。
+ * 设计原则：图元全部是不可变 data class，撤销/重做直接保存整份文档快照即可，
+ * 不需要给每种操作写反操作，代码量小且不会出现"撤销后状态不一致"的问题。
+ */
+
+/** 二维点，单位与图纸单位一致（mm / m 由 $INSUNITS 决定） */
+data class Point2(val x: Double, val y: Double) {
+    operator fun plus(o: Point2) = Point2(x + o.x, y + o.y)
+    operator fun minus(o: Point2) = Point2(x - o.x, y - o.y)
+    operator fun times(k: Double) = Point2(x * k, y * k)
+    fun distanceTo(o: Point2): Double = hypot(x - o.x, y - o.y)
+    fun midOf(o: Point2) = Point2((x + o.x) / 2.0, (y + o.y) / 2.0)
+
+    /** 绕 c 旋转 rad 弧度 */
+    fun rotate(rad: Double, c: Point2 = Point2(0.0, 0.0)): Point2 {
+        val cosv = cos(rad)
+        val sinv = sin(rad)
+        val dx = x - c.x
+        val dy = y - c.y
+        return Point2(c.x + dx * cosv - dy * sinv, c.y + dx * sinv + dy * cosv)
+    }
+}
+
+/** 轴对齐包围盒 */
+data class Bounds(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
+    val width: Double get() = maxX - minX
+    val height: Double get() = maxY - minY
+    val center: Point2 get() = Point2((minX + maxX) / 2.0, (minY + maxY) / 2.0)
+
+    fun union(o: Bounds): Bounds = Bounds(
+        min(minX, o.minX), min(minY, o.minY),
+        max(maxX, o.maxX), max(maxY, o.maxY)
+    )
+
+    fun expand(k: Double) = Bounds(minX - k, minY - k, maxX + k, maxY + k)
+
+    fun contains(p: Point2): Boolean =
+        p.x in minX..maxX && p.y in minY..maxY
+
+    /** 点到包围盒的距离，用于快速剔除 */
+    fun distanceTo(p: Point2): Double {
+        val dx = when {
+            p.x < minX -> minX - p.x
+            p.x > maxX -> p.x - maxX
+            else -> 0.0
+        }
+        val dy = when {
+            p.y < minY -> minY - p.y
+            p.y > maxY -> p.y - maxY
+            else -> 0.0
+        }
+        return hypot(dx, dy)
+    }
+
+    companion object {
+        fun of(points: List<Point2>): Bounds? {
+            if (points.isEmpty()) return null
+            var x0 = points[0].x
+            var y0 = points[0].y
+            var x1 = x0
+            var y1 = y0
+            for (p in points) {
+                if (p.x < x0) x0 = p.x
+                if (p.y < y0) y0 = p.y
+                if (p.x > x1) x1 = p.x
+                if (p.y > y1) y1 = p.y
+            }
+            return Bounds(x0, y0, x1, y1)
+        }
+    }
+}
+
+/**
+ * 图层。colorAci 为 AutoCAD 颜色索引（1~255），visible/locked 与 DXF LAYER 表保持一致。
+ */
+data class CadLayer(
+    val name: String,
+    val colorAci: Int = 7,
+    val visible: Boolean = true,
+    val locked: Boolean = false,
+    val lineWeight: Float = 0.25f
+)
+
+/**
+ * 图元基类。
+ * colorAci = -1 表示"随层"（ByLayer），其余为显式颜色。
+ */
+sealed class CadEntity {
+    abstract val layer: String
+    abstract val colorAci: Int
+    abstract val handle: String?
+
+    abstract fun withLayer(name: String): CadEntity
+    abstract fun withColor(aci: Int): CadEntity
+}
+
+data class LineEntity(
+    override val layer: String,
+    val start: Point2,
+    val end: Point2,
+    override val colorAci: Int = -1,
+    override val handle: String? = null
+) : CadEntity() {
+    override fun withLayer(name: String) = copy(layer = name)
+    override fun withColor(aci: Int) = copy(colorAci = aci)
+}
+
+data class PointEntity(
+    override val layer: String,
+    val position: Point2,
+    override val colorAci: Int = -1,
+    override val handle: String? = null
+) : CadEntity() {
+    override fun withLayer(name: String) = copy(layer = name)
+    override fun withColor(aci: Int) = copy(colorAci = aci)
+}
+
+data class PolylineEntity(
+    override val layer: String,
+    val points: List<Point2>,
+    val closed: Boolean = false,
+    override val colorAci: Int = -1,
+    override val handle: String? = null
+) : CadEntity() {
+    override fun withLayer(name: String) = copy(layer = name)
+    override fun withColor(aci: Int) = copy(colorAci = aci)
+}
+
+data class CircleEntity(
+    override val layer: String,
+    val center: Point2,
+    val radius: Double,
+    override val colorAci: Int = -1,
+    override val handle: String? = null
+) : CadEntity() {
+    override fun withLayer(name: String) = copy(layer = name)
+    override fun withColor(aci: Int) = copy(colorAci = aci)
+}
+
+/** 圆弧：角度为十进制度，逆时针从 startAngle 到 endAngle */
+data class ArcEntity(
+    override val layer: String,
+    val center: Point2,
+    val radius: Double,
+    val startAngle: Double,
+    val endAngle: Double,
+    override val colorAci: Int = -1,
+    override val handle: String? = null
+) : CadEntity() {
+    override fun withLayer(name: String) = copy(layer = name)
+    override fun withColor(aci: Int) = copy(colorAci = aci)
+}
+
+data class TextEntity(
+    override val layer: String,
+    val position: Point2,
+    val height: Double,
+    val text: String,
+    val rotation: Double = 0.0,
+    override val colorAci: Int = -1,
+    override val handle: String? = null
+) : CadEntity() {
+    override fun withLayer(name: String) = copy(layer = name)
+    override fun withColor(aci: Int) = copy(colorAci = aci)
+}
+
+/**
+ * 图纸文档。所有编辑都返回新文档（或原地替换 list），配合快照实现撤销。
+ */
+class CadDocument(
+    val layers: LinkedHashMap<String, CadLayer> = LinkedHashMap(),
+    val entities: MutableList<CadEntity> = ArrayList(),
+    var units: Int = 4,
+    var sourceName: String? = null,
+    var sourceFormat: String = "DXF"
+) {
+    init {
+        if (layers.isEmpty()) layers["0"] = CadLayer("0")
+    }
+
+    fun layerOf(name: String): CadLayer = layers[name] ?: CadLayer(name).also { layers[name] = it }
+
+    fun ensureLayerRefs() {
+        if (!layers.containsKey("0")) layers["0"] = CadLayer("0")
+        for (e in entities) {
+            if (!layers.containsKey(e.layer)) layers[e.layer] = CadLayer(e.layer)
+        }
+    }
+
+    fun isVisible(e: CadEntity): Boolean = layerOf(e.layer).visible
+
+    fun contentBounds(): Bounds? {
+        var b: Bounds? = null
+        for (e in entities) {
+            val eb = Geo.boundsOf(e) ?: continue
+            b = b?.union(eb) ?: eb
+        }
+        return b
+    }
+
+    /** 深拷贝：图元是不可变对象，浅拷贝 list 即可，代价很小 */
+    fun deepCopy(): CadDocument {
+        val d = CadDocument(LinkedHashMap(layers), ArrayList(entities), units, sourceName, sourceFormat)
+        return d
+    }
+
+    fun replaceAll(newEntities: List<CadEntity>) {
+        entities.clear()
+        entities.addAll(newEntities)
+    }
+}
+
+/** 单位代码 → 中文名，用于状态栏显示 */
+fun unitName(units: Int): String = when (units) {
+    1 -> "英寸"
+    2 -> "英尺"
+    4 -> "毫米"
+    5 -> "厘米"
+    6 -> "米"
+    0 -> "无单位"
+    else -> "单位$units"
+}
+
+fun angleDegToRad(deg: Double) = deg * Math.PI / 180.0
+fun angleRadToDeg(rad: Double) = rad * 180.0 / Math.PI
+
+/** 归一化角度到 [0, 360) */
+fun normalizeDeg(deg: Double): Double {
+    var d = deg % 360.0
+    if (d < 0) d += 360.0
+    return d
+}
+
+internal fun pointOnCircle(center: Point2, radius: Double, deg: Double): Point2 {
+    val r = angleDegToRad(deg)
+    return Point2(center.x + radius * cos(r), center.y + radius * sin(r))
+}
+
+/** 判断角度是否落在逆时针圆弧 [start, end] 内 */
+internal fun arcContainsAngle(startDeg: Double, endDeg: Double, testDeg: Double): Boolean {
+    val s = normalizeDeg(startDeg)
+    val e = normalizeDeg(endDeg)
+    val t = normalizeDeg(testDeg)
+    return if (s <= e) t in s..e else t >= s || t <= e
+}
+
+/** 判断颜色是否可忽略（保留工具函数给 UI 用） */
+fun colorIsByLayer(aci: Int) = aci <= 0
+
+/** 从 1~255 的 ACI 取一个"看起来对"的 RGB，仅用于大致正确的显示 */
+internal fun aciToArgbPlaceholder(aci: Int): Int = when (aci) {
+    1 -> 0xFFFF0000.toInt()
+    2 -> 0xFFFFFF00.toInt()
+    3 -> 0xFF00FF00.toInt()
+    4 -> 0xFF00FFFF.toInt()
+    5 -> 0xFF0000FF.toInt()
+    6 -> 0xFFFF00FF.toInt()
+    7 -> 0xFFFFFFFF.toInt()
+    else -> 0xFFFF00FF.toInt()
+}
+
+internal fun absAci(aci: Int) = abs(aci)

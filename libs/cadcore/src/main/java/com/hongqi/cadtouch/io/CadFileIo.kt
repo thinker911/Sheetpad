@@ -1,0 +1,222 @@
+package com.hongqi.cadtouch.io
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.hongqi.cadtouch.model.CadDocument
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+
+/**
+ * 文件读写：负责"系统文件选择器的 Uri" ↔ "本地可随机读写的文件"，
+ * 并把 DWG / DXF / PDF / ZIP 分派到对应的处理路径。
+ *
+ * 压缩包处理策略（v1.3 改）：不再一次性全解压平铺，
+ * 而是建索引交给界面，一层一层点进去、点哪个解哪个；包里套包也能继续进。
+ *
+ * 所有解析都在后台线程调用（见 MainActivity 的 coroutine）。
+ */
+class CadFileIo {
+
+    sealed class OpenResult {
+        class Drawing(val doc: CadDocument, val warnings: List<String>, val name: String) : OpenResult()
+
+        class Pdf(val underlay: PdfUnderlay, val name: String) : OpenResult()
+
+        /** 压缩包：交给界面逐层浏览，用户点哪张再解哪张 */
+        class Archive(val book: ArchiveBook) : OpenResult() {
+            val archiveName: String get() = book.displayName
+        }
+    }
+
+    /** 打开文件；失败抛 IOException，消息可直接展示给用户 */
+    fun open(context: Context, uri: Uri): OpenResult {
+        val displayName = queryDisplayName(context, uri) ?: "drawing.dxf"
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+
+        val cacheDir = File(context.cacheDir, "cad_import").apply { mkdirs() }
+        val local = File(cacheDir, safeName(displayName))
+        copyToLocal(context, uri, local)
+
+        // 压缩包：ZIP / RAR / 7Z 都按文件头魔数判定，不信扩展名
+        val kind = ArchiveBook.detect(local)
+        val looksArchive = kind != ArchiveKind.UNKNOWN || ext in ARCHIVE_EXT
+
+        if (looksArchive) {
+            val book = ArchiveBook.open(local, displayName)
+            if (book.drawingCount == 0 && book.archiveCount == 0) {
+                throw IOException(
+                    "这个压缩包里没有 DWG / DXF / PDF，也没有子压缩包。\n" +
+                        "包内共有 ${book.entryCount} 个文件，确认一下是不是选错了包。"
+                )
+            }
+            // 根目录就孤零零一张图时，直接打开，少点一次
+            book.singleRootDrawing()?.let { return openArchiveItem(context, book, it) }
+            return OpenResult.Archive(book)
+        }
+
+        return openLocal(local, displayName)
+    }
+
+    /**
+     * 打开压缩包里的某一个条目（用户点中的那个）。
+     * 只在此时解压这一个文件；如果它本身是 zip，就再建一层索引继续浏览。
+     */
+    fun openArchiveItem(context: Context, book: ArchiveBook, item: ZipItem): OpenResult {
+        val cacheDir = File(context.cacheDir, "cad_import").apply { mkdirs() }
+        val dir = File(cacheDir, "item_${System.currentTimeMillis()}").apply { mkdirs() }
+        val f = book.extract(item, dir)
+
+        // 包里套包：解出来的东西也可能是 ZIP / RAR / 7Z，同样按魔数认
+        val innerKind = ArchiveBook.detect(f)
+        if (item.isNestedArchive || innerKind != ArchiveKind.UNKNOWN) {
+            val inner = ArchiveBook.open(f, item.name)
+            if (inner.drawingCount == 0 && inner.archiveCount == 0) {
+                throw IOException("「${item.name}」里没有 DWG / DXF / PDF 图纸")
+            }
+            inner.singleRootDrawing()?.let { return openArchiveItem(context, inner, it) }
+            return OpenResult.Archive(inner)
+        }
+        return openLocal(f, item.name)
+    }
+
+    /**
+     * 打开一个本地文件（压缩包解出来的也走这里）。
+     * displayName 只用于界面显示，真实解析以内容头 / 扩展名为准。
+     */
+    fun openLocal(file: File, displayName: String = file.name): OpenResult {
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+
+        if (ext == "pdf" || (ext.isBlank() && looksLikePdf(file))) {
+            return OpenResult.Pdf(PdfUnderlay.open(file), displayName)
+        }
+
+        val isDwg = when (ext) {
+            "dwg" -> true
+            "dxf" -> false
+            else -> looksLikeDwg(file)
+        }
+
+        if (isDwg) {
+            if (!DwgBridge.isAvailable) {
+                throw IOException(
+                    "这台设备没能加载 DWG 解码库（LibreDWG），可能是 CPU 架构不在支持范围内。\n" +
+                        "本包内置 arm64-v8a 与 armeabi-v7a 两种；\n" +
+                        "临时办法：把图纸另存为 DXF 后再打开，其它功能不受影响。"
+                )
+            }
+            // 必须落在应用自己的缓存目录：源文件可能在 SAF / 只读目录，写同目录会失败。
+            // File.createTempFile 在 Android 上默认指到 /data/user/0/<包名>/cache。
+            val dxfFile = try {
+                File.createTempFile("converted_", ".dxf")
+            } catch (t: Throwable) {
+                File(file.parentFile ?: file, "converted_${System.currentTimeMillis()}.dxf")
+            }
+            val code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
+            if (code != 0 || !dxfFile.exists() || dxfFile.length() == 0L) {
+                throw IOException("DWG 解析失败（错误码 $code），可能是加密图纸或不受支持的版本。")
+            }
+            val reader = DxfReader()
+            val doc = reader.readFile(dxfFile)
+            doc.sourceFormat = "DWG"
+            doc.sourceName = displayName
+            val dxfKb = dxfFile.length() / 1024
+            dxfFile.delete()
+            // 转出来了却一个图形都没有 = 打开必然一片空白，与其让用户对着白屏发呆，不如说清楚
+            if (doc.entities.isEmpty()) {
+                throw IOException(
+                    "「$displayName」转成 DXF 了（${dxfKb} KB），但里面一个图形都没解析出来。\n" +
+                        "常见原因：图纸加了密码、只有外部参照（XREF）、或版本格式太特殊。\n" +
+                        "建议在电脑上另存为 DXF 后再打开，其它功能不受影响。"
+                )
+            }
+            return OpenResult.Drawing(doc, reader.collectedWarnings(), displayName)
+        }
+
+        val reader = DxfReader()
+        val doc = reader.readFile(file)
+        doc.sourceFormat = "DXF"
+        doc.sourceName = displayName
+        return OpenResult.Drawing(doc, reader.collectedWarnings(), displayName)
+    }
+
+    /** 保存 DXF（返回写入字节数） */
+    fun saveDxf(doc: CadDocument, context: Context, uri: Uri): Long {
+        val tmp = File(context.cacheDir, "export.dxf")
+        DxfWriter().write(doc, tmp)
+        return copyToUri(context, tmp, uri).also { tmp.delete() }
+    }
+
+    /** 保存 DWG（依赖原生库，返回 null 表示不可用） */
+    fun saveDwg(doc: CadDocument, context: Context, uri: Uri): Long? {
+        if (!DwgBridge.isAvailable) return null
+        val tmpDxf = File(context.cacheDir, "export.dxf")
+        val tmpDwg = File(context.cacheDir, "export.dwg")
+        DxfWriter().write(doc, tmpDxf)
+        val code = DwgBridge.dxfToDwg(tmpDxf.absolutePath, tmpDwg.absolutePath)
+        return try {
+            if (code != 0 || !tmpDwg.exists() || tmpDwg.length() == 0L) null
+            else copyToUri(context, tmpDwg, uri)
+        } finally {
+            tmpDxf.delete()
+            tmpDwg.delete()
+        }
+    }
+
+    // ------------------------------------------------------------ 压缩包
+    // 解压、文件名编码校正、目录索引全部在 ArchiveBook.kt 里；
+    // 这里只保留"打开包内某个条目"的入口（见上面的 openArchiveItem）。
+
+    // ------------------------------------------------------------ 内部工具
+
+    private fun copyToLocal(context: Context, uri: Uri, target: File) {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IOException("无法读取所选文件")
+        input.use { ins ->
+            FileOutputStream(target).use { outs -> ins.copyTo(outs) }
+        }
+        if (target.length() == 0L) throw IOException("文件为空")
+    }
+
+    private fun copyToUri(context: Context, src: File, uri: Uri): Long {
+        val output = context.contentResolver.openOutputStream(uri)
+            ?: throw IOException("无法写入目标位置")
+        output.use { outs ->
+            src.inputStream().use { ins -> ins.copyTo(outs) }
+        }
+        return src.length()
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? {
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) return c.getString(idx)
+            }
+        }
+        val path = uri.lastPathSegment ?: return null
+        return path.substringAfterLast('/')
+    }
+
+    private fun safeName(name: String): String {
+        val cleaned = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        return if (cleaned.length > 80) cleaned.takeLast(80) else cleaned
+    }
+
+    /** DWG 文件头是 "AC10xx" 六字节 */
+    private fun looksLikeDwg(file: File): Boolean = readHead(file, 6).startsWith("AC10")
+
+    private fun looksLikePdf(file: File): Boolean = readHead(file, 4) == "%PDF"
+
+    private fun readHead(file: File, n: Int): String = runCatching {
+        val buf = ByteArray(n)
+        file.inputStream().use { it.read(buf) }
+        String(buf, Charsets.ISO_8859_1).trimEnd('\u0000')
+    }.getOrDefault("")
+
+    private companion object {
+        /** 扩展名先看一遍；真正的判定还是靠 ArchiveBook.detect 读文件头 */
+        val ARCHIVE_EXT = setOf("zip", "rar", "7z")
+    }
+}
