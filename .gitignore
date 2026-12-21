@@ -1,0 +1,16 @@
+# Android
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.jks
+keystore.properties
+
+# LibreDWG 子模块由 submodule 管理
