@@ -18,6 +18,7 @@ import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CadLayer
 import com.hongqi.cadtouch.model.CircleEntity
+import com.hongqi.cadtouch.model.EntityList
 import com.hongqi.cadtouch.model.Geo
 import com.hongqi.cadtouch.model.LineEntity
 import com.hongqi.cadtouch.model.Point2
@@ -26,6 +27,7 @@ import com.hongqi.cadtouch.model.PolylineEntity
 import com.hongqi.cadtouch.model.TextEntity
 import com.hongqi.cadtouch.render.AciColors
 import com.hongqi.cadtouch.render.CadRenderer
+import com.hongqi.cadtouch.render.SpatialIndex
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -176,11 +178,40 @@ class CadView @JvmOverloads constructor(
         isClickable = true
     }
 
+    // ------------------------------------------------------------ 空间索引
+
+    /** 大图性能的关键：视口查询走网格索引，不再全量遍历 */
+    private var spatial: SpatialIndex? = null
+    private var spatialFor: CadDocument? = null
+    private var spatialRevision = -1
+
+    /** 索引版本号取自 EntityList.revision，任何增删替换都会自动触发重建 */
+    private fun indexOf(d: CadDocument): SpatialIndex {
+        val rev = (d.entities as? EntityList)?.revision ?: -1
+        val cur = spatial
+        if (cur != null && spatialFor === d && spatialRevision == rev && rev >= 0) return cur
+        val built = SpatialIndex(d.entities, d.contentBounds())
+        spatial = built
+        spatialFor = d
+        spatialRevision = rev
+        return built
+    }
+
+    /** 图元增删改后调用，让索引失效 */
+    fun invalidateIndex() {
+        spatial = null
+        renderer.invalidate()
+        invalidate()
+    }
+
     // ------------------------------------------------------------ 文档装载
 
     fun setDocument(newDoc: CadDocument, fit: Boolean = true) {
         pdfBitmapPage = -1
         doc = newDoc
+        spatial = null
+        spatialFor = null
+        spatialRevision = -1
         renderer.invalidate()
         undoStack.clear()
         redoStack.clear()
@@ -456,28 +487,31 @@ class CadView @JvmOverloads constructor(
     }
 
     private fun drawEntities(canvas: Canvas, d: CadDocument) {
-        val view = visibleWorldRect()
+        val vr = visibleWorldRect()
+        val view = SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
         val minStroke = (1.1f / scale).toFloat()
-        for (e in d.entities) {
+        val ptRadius = (2.6f / scale).toFloat()
+        indexOf(d).forEachIn(view) { e, _ ->
             val layer = d.layerOf(e.layer)
-            if (!layer.visible) continue
-            val b = Geo.boundsOf(e) ?: continue
-            if (!view.intersects(b.minX.toFloat(), b.minY.toFloat(), b.maxX.toFloat(), b.maxY.toFloat())) continue
-            if (e is PointEntity) {
-                // 点图元用固定屏幕尺寸的小圆点表示，避免随缩放消失
-                fillPaint.color = entityColor(e, layer)
-                canvas.drawCircle(
-                    (e.position.x - renderer.origin.x).toFloat(),
-                    (e.position.y - renderer.origin.y).toFloat(),
-                    (2.6f / scale).toFloat(),
-                    fillPaint
-                )
-                continue
+            if (layer.visible) {
+                if (e is PointEntity) {
+                    // 点图元用固定屏幕尺寸的小圆点表示，避免随缩放消失
+                    fillPaint.color = entityColor(e, layer)
+                    canvas.drawCircle(
+                        (e.position.x - renderer.origin.x).toFloat(),
+                        (e.position.y - renderer.origin.y).toFloat(),
+                        ptRadius,
+                        fillPaint
+                    )
+                } else {
+                    val path = renderer.pathFor(e)
+                    if (path != null) {
+                        strokePaint.color = entityColor(e, layer)
+                        strokePaint.strokeWidth = max(minStroke, (layer.lineWeight * 1.6f / scale).toFloat())
+                        canvas.drawPath(path, strokePaint)
+                    }
+                }
             }
-            val path = renderer.pathFor(e) ?: continue
-            strokePaint.color = entityColor(e, layer)
-            strokePaint.strokeWidth = max(minStroke, (layer.lineWeight * 1.6f / scale).toFloat())
-            canvas.drawPath(path, strokePaint)
         }
     }
 
@@ -488,23 +522,23 @@ class CadView @JvmOverloads constructor(
 
     private fun drawTexts(canvas: Canvas, d: CadDocument) {
         if (scale <= 0) return
-        val view = visibleWorldRect()
-        for (e in d.entities) {
-            if (e !is TextEntity) continue
-            val layer = d.layerOf(e.layer)
-            if (!layer.visible) continue
-            val b = Geo.boundsOf(e) ?: continue
-            if (!view.intersects(b.minX.toFloat(), b.minY.toFloat(), b.maxX.toFloat(), b.maxY.toFloat())) continue
-            val size = (e.height * scale).toFloat()
-            if (size < 4f || size > 4000f) continue
-            textPaint.textSize = size
-            textPaint.color = entityColor(e, layer)
-            val cx = worldToScreenX(e.position.x)
-            val cy = worldToScreenY(e.position.y)
-            canvas.save()
-            canvas.rotate(-e.rotation.toFloat(), cx, cy)
-            canvas.drawText(e.text, cx, cy, textPaint)
-            canvas.restore()
+        val vr = visibleWorldRect()
+        val view = SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
+        indexOf(d).forEachIn(view) { e, _ ->
+            if (e is TextEntity) {
+                val layer = d.layerOf(e.layer)
+                val size = (e.height * scale).toFloat()
+                if (layer.visible && size >= 4f && size <= 4000f) {
+                    textPaint.textSize = size
+                    textPaint.color = entityColor(e, layer)
+                    val cx = worldToScreenX(e.position.x)
+                    val cy = worldToScreenY(e.position.y)
+                    canvas.save()
+                    canvas.rotate(-e.rotation.toFloat(), cx, cy)
+                    canvas.drawText(e.text, cx, cy, textPaint)
+                    canvas.restore()
+                }
+            }
         }
     }
 
@@ -721,11 +755,12 @@ class CadView @JvmOverloads constructor(
         val tol = 16.0 / scale
         var best: Point2? = null
         var bestD = tol
-        for (e in d.entities) {
+        // 只查点位附近两倍容差的格子，不再扫全表
+        val box = SpatialIndex.squareAround(world.x, world.y, tol * 2)
+        indexOf(d).forEachIn(box) { e, b ->
+            if (b.distanceTo(world) > tol * 2) return@forEachIn
             val layer = d.layerOf(e.layer)
-            if (!layer.visible) continue
-            val b = Geo.boundsOf(e) ?: continue
-            if (b.distanceTo(world) > tol * 2) continue
+            if (!layer.visible) return@forEachIn
             for (p in Geo.snapPoints(e)) {
                 val dist = p.distanceTo(world)
                 if (dist < bestD) {
@@ -1009,12 +1044,12 @@ class CadView @JvmOverloads constructor(
         val tol = 14.0 / scale
         var best: CadEntity? = null
         var bestD = tol
-        for (i in d.entities.indices.reversed()) {
-            val e = d.entities[i]
+        // 索引给的是升序下标，倒着走保证"后画的在上"命中
+        val candidates = indexOf(d).indicesIn(SpatialIndex.squareAround(world.x, world.y, tol))
+        for (k in candidates.indices.reversed()) {
+            val e = d.entities[candidates[k]]
             val layer = d.layerOf(e.layer)
             if (!layer.visible || layer.locked) continue
-            val b = Geo.boundsOf(e) ?: continue
-            if (b.distanceTo(world) > tol) continue
             val dist = Geo.distanceTo(e, world)
             if (dist < bestD) {
                 bestD = dist

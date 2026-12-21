@@ -1,6 +1,8 @@
 package com.sheetpad.pdf
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -62,15 +64,22 @@ class PdfPrintAdapter(
 
 object PdfPrinter {
 
-    /** 系统里有没有可用的打印服务；很多国产 ROM 精简掉了，没有就别给入口 */
+    /**
+     * 系统里有没有可用的打印服务；很多国产 ROM 精简掉了，没有就别给入口。
+     *
+     * 注意：PrintManager.getPrintServices() 是 @SystemApi，应用层调不到，
+     * 只能查有没有应用注册了打印服务。
+     */
     fun hasPrintService(context: Context): Boolean {
-        val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return false
-        return pm.printServices.isNotEmpty()
+        val probe = Intent("android.printservice.PrintService")
+        val services = context.packageManager
+            .queryIntentServices(probe, PackageManager.GET_META_DATA)
+        return services.isNotEmpty()
     }
 
     fun print(context: Context, jobName: String, pageCount: Int, opener: () -> InputStream): Boolean {
         val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return false
-        if (pm.printServices.isEmpty()) return false
+        if (!hasPrintService(context)) return false
         pm.print(jobName, PdfPrintAdapter(jobName, pageCount, opener), PrintAttributes.Builder().build())
         return true
     }

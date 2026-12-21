@@ -177,9 +177,51 @@ data class TextEntity(
 /**
  * 图纸文档。所有编辑都返回新文档（或原地替换 list），配合快照实现撤销。
  */
+/**
+ * 图元列表：任何增删替换都会抬高 [revision]，渲染索引据此判断是否需要重建。
+ * 就地改字段（极少见）时请调用 [touch]。
+ */
+class EntityList(
+    initial: Collection<CadEntity> = emptyList()
+) : AbstractMutableList<CadEntity>() {
+
+    private val backing = ArrayList(initial)
+
+    var revision: Int = 0
+        private set
+
+    fun touch() {
+        revision++
+    }
+
+    override val size: Int get() = backing.size
+
+    override fun get(index: Int): CadEntity = backing[index]
+
+    override fun add(index: Int, element: CadEntity) {
+        backing.add(index, element)
+        revision++
+    }
+
+    override fun set(index: Int, element: CadEntity): CadEntity {
+        revision++
+        return backing.set(index, element)
+    }
+
+    override fun removeAt(index: Int): CadEntity {
+        revision++
+        return backing.removeAt(index)
+    }
+
+    override fun clear() {
+        if (backing.isNotEmpty()) revision++
+        backing.clear()
+    }
+}
+
 class CadDocument(
     val layers: LinkedHashMap<String, CadLayer> = LinkedHashMap(),
-    val entities: MutableList<CadEntity> = ArrayList(),
+    val entities: MutableList<CadEntity> = EntityList(),
     var units: Int = 4,
     var sourceName: String? = null,
     var sourceFormat: String = "DXF"

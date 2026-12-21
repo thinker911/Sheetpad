@@ -69,11 +69,11 @@ object PdfExporter {
         val boxWpt = pageWpt - marginPt * 2
         val boxHpt = pageHpt - marginPt * 2
 
-        val scale = min(boxWpt / wWorld, boxHpt / hWorld)
-        val drawW = wWorld * scale
-        val drawH = hWorld * scale
-        val offsetX = marginPt + (boxWpt - drawW) / 2f
-        val offsetY = marginPt + (boxHpt - drawH) / 2f
+        val scale: Float = min(boxWpt / wWorld.toFloat(), boxHpt / hWorld.toFloat())
+        val drawW: Float = wWorld.toFloat() * scale
+        val drawH: Float = hWorld.toFloat() * scale
+        val offsetX: Float = marginPt + (boxWpt - drawW) / 2f
+        val offsetY: Float = marginPt + (boxHpt - drawH) / 2f
 
         val pdf = PdfDocument()
         val info = PdfDocument.PageInfo.Builder(
@@ -114,9 +114,11 @@ object PdfExporter {
             if (e is PointEntity) {
                 fill.color = color
                 // 点在图里表示"节点"，打印用固定 0.35mm 小圆点
-                canvas.drawCircle(e.position.x.toFloat() - bounds.minX.toFloat(),
-                    e.position.y.toFloat() - bounds.minY.toFloat(),
-                    0.35f * PT_PER_MM / scale, fill)
+                canvas.drawCircle(
+                    (e.position.x - bounds.minX).toFloat(),
+                    (e.position.y - bounds.minY).toFloat(),
+                    0.35f * PT_PER_MM / scale, fill
+                )
                 continue
             }
             val path = renderer.pathFor(e) ?: continue
@@ -137,11 +139,11 @@ object PdfExporter {
             val sizePt = (e.height * scale).toFloat()
             if (sizePt < 1f) continue          // 小于 1pt 的字打印机印不出来，跳过
             textPaint.textSize = sizePt
-            val x = offsetX + (e.position.x - bounds.minX) * scale
-            val y = offsetY + drawH - (e.position.y - bounds.minY) * scale
+            val x: Float = offsetX + (e.position.x - bounds.minX).toFloat() * scale
+            val y: Float = offsetY + drawH - (e.position.y - bounds.minY).toFloat() * scale
             canvas.save()
-            if (e.rotation != 0.0) canvas.rotate(-e.rotation.toFloat(), x.toFloat(), y.toFloat())
-            canvas.drawText(e.text, x.toFloat(), y.toFloat(), textPaint)
+            if (e.rotation != 0.0) canvas.rotate(-e.rotation.toFloat(), x, y)
+            canvas.drawText(e.text, x, y, textPaint)
             canvas.restore()
         }
 
