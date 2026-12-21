@@ -322,7 +322,12 @@ fun MessagePill(text: String, modifier: Modifier = Modifier) {
 
 /** 设置项 / 弹窗里的一行 */
 @Composable
-fun SheetRow(title: String, subtitle: String? = null, onClick: (() -> Unit)? = null) {
+fun SheetRow(
+    title: String,
+    subtitle: String? = null,
+    onClick: (() -> Unit)? = null,
+    value: String? = null
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -338,6 +343,9 @@ fun SheetRow(title: String, subtitle: String? = null, onClick: (() -> Unit)? = n
                 Spacer(Modifier.height(3.dp))
                 Text(subtitle, fontSize = 12.sp, color = Palette.sub)
             }
+        }
+        if (value != null) {
+            Text(value, fontSize = 14.sp, color = Palette.teal)
         }
     }
 }

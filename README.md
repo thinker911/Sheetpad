@@ -4,7 +4,7 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.0.02**（首个带界面的可用版本）
+当前版本 **v1.0.03**（大图可打开 + 解析结果缓存）
 
 > CAD 内核来自 **[虹图 CAD](https://github.com/wch887292/hongtu-cad)**，感谢原作者以 GPL-3.0 开源。
 

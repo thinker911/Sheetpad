@@ -85,7 +85,11 @@ class CadFileIo {
      * 打开一个本地文件（压缩包解出来的也走这里）。
      * displayName 只用于界面显示，真实解析以内容头 / 扩展名为准。
      */
-    fun openLocal(file: File, displayName: String = file.name): OpenResult {
+    fun openLocal(
+        file: File,
+        displayName: String = file.name,
+        onProgress: ((Int) -> Unit)? = null
+    ): OpenResult {
         val ext = displayName.substringAfterLast('.', "").lowercase()
 
         if (ext == "pdf" || (ext.isBlank() && looksLikePdf(file))) {
@@ -117,7 +121,7 @@ class CadFileIo {
             if (code != 0 || !dxfFile.exists() || dxfFile.length() == 0L) {
                 throw IOException("DWG 解析失败（错误码 $code），可能是加密图纸或不受支持的版本。")
             }
-            val reader = DxfReader()
+            val reader = DxfReader().also { it.onProgress = onProgress }
             val doc = reader.readFile(dxfFile)
             doc.sourceFormat = "DWG"
             doc.sourceName = displayName
@@ -134,7 +138,7 @@ class CadFileIo {
             return OpenResult.Drawing(doc, reader.collectedWarnings(), displayName)
         }
 
-        val reader = DxfReader()
+        val reader = DxfReader().also { it.onProgress = onProgress }
         val doc = reader.readFile(file)
         doc.sourceFormat = "DXF"
         doc.sourceName = displayName

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.sheetpad.app.data.DerivedCache
 import com.sheetpad.app.data.Importer
 import com.sheetpad.app.data.LibraryFile
 import com.sheetpad.app.data.LibraryStore
@@ -17,7 +18,8 @@ import kotlinx.coroutines.withContext
 class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = LibraryStore(app)
-    private val importer = Importer(app, store)
+    private val cache = DerivedCache(app)
+    private val importer = Importer(app, store, cache)
 
     data class Progress(val done: Int, val total: Int, val label: String)
 
@@ -33,8 +35,19 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
         private set
 
+    /** 设置页用的缓存情况：占用字节、缓存张数、上限（MB） */
+    var cacheBytes by mutableStateOf(0L)
+        private set
+
+    var cacheCount by mutableStateOf(0)
+        private set
+
+    var cacheLimitMb by mutableStateOf(DerivedCache.DEFAULT_LIMIT_MB)
+        private set
+
     init {
         refresh()
+        refreshCache()
     }
 
     fun refresh() {
@@ -70,9 +83,41 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun delete(shas: Collection<String>) {
         if (shas.isEmpty()) return
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { store.delete(shas) }
+            withContext(Dispatchers.IO) {
+                store.delete(shas)
+                // 删文件同时删它那份缓存：不留孤儿，也不占用户空间
+                cache.delete(shas)
+            }
             files = withContext(Dispatchers.IO) { store.list() }
+            refreshCache()
             message = "已删除 ${shas.size} 个文件"
+        }
+    }
+
+    fun refreshCache() {
+        viewModelScope.launch {
+            val (bytes, count, limit) = withContext(Dispatchers.IO) {
+                Triple(cache.totalBytes(), cache.count(), cache.limitMb())
+            }
+            cacheBytes = bytes
+            cacheCount = count
+            cacheLimitMb = limit
+        }
+    }
+
+    fun updateCacheLimit(mb: Int) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { cache.setLimitMb(mb) }
+            refreshCache()
+            message = "缓存上限已设为 $mb MB"
+        }
+    }
+
+    fun clearCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { cache.clear() }
+            refreshCache()
+            message = "缓存已清理"
         }
     }
 

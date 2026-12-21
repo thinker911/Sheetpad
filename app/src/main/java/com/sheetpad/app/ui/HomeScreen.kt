@@ -302,6 +302,11 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
 
         if (showSettings) {
             SettingsSheet(
+                cacheBytes = vm.cacheBytes,
+                cacheCount = vm.cacheCount,
+                cacheLimitMb = vm.cacheLimitMb,
+                onSetLimit = { vm.updateCacheLimit(it) },
+                onClearCache = { vm.clearCache() },
                 onDismiss = { showSettings = false },
                 onAbout = { showSettings = false; showAbout = true },
                 onLicenses = { showSettings = false; showLicenses = true }
@@ -654,6 +659,7 @@ private fun DialogButton(
     background: Color,
     borderColor: Color?,
     textColor: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Box(
@@ -665,16 +671,32 @@ private fun DialogButton(
                 if (borderColor != null) Modifier.border(BorderStroke(1.dp, borderColor), RoundedCornerShape(12.dp))
                 else Modifier
             )
-            .combinedClickable(onClick = onClick),
+            .combinedClickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = textColor)
     }
 }
 
-/** 设置：内容待定，先只有"关于 / 许可"，其余留占位 */
+/**
+ * 设置：缓存一组（上限 + 清理）+ 关于一组。
+ * 缓存的占用每次打开面板都重算，删过文件 / 清过缓存后数字立刻对得上。
+ */
 @Composable
-private fun SettingsSheet(onDismiss: () -> Unit, onAbout: () -> Unit, onLicenses: () -> Unit) {
+private fun SettingsSheet(
+    cacheBytes: Long,
+    cacheCount: Int,
+    cacheLimitMb: Int,
+    onSetLimit: (Int) -> Unit,
+    onClearCache: () -> Unit,
+    onDismiss: () -> Unit,
+    onAbout: () -> Unit,
+    onLicenses: () -> Unit
+) {
+    var editLimit by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val cacheText = formatSize(cacheBytes)
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -714,14 +736,214 @@ private fun SettingsSheet(onDismiss: () -> Unit, onAbout: () -> Unit, onLicenses
                     color = Palette.text,
                     modifier = Modifier.padding(horizontal = 8.dp)
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
+
+                Text(
+                    "缓存",
+                    fontSize = 11.5.sp,
+                    color = Palette.sub,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                SheetRow("缓存上限", "超出后按最后打开时间清理", { editLimit = true }, value = "$cacheLimitMb M")
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("清理缓存", fontSize = 15.sp, color = Palette.text)
+                        Text(
+                            "当前占用 $cacheText · $cacheCount 张图纸",
+                            fontSize = 11.5.sp,
+                            color = Palette.sub,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Palette.tealSoft)
+                            .combinedClickable(enabled = cacheCount > 0) { confirmClear = true }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            "清理",
+                            fontSize = 12.5.sp,
+                            color = if (cacheCount > 0) Palette.teal else Palette.sub
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "关于",
+                    fontSize = 11.5.sp,
+                    color = Palette.sub,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
                 SheetRow("关于阅图", "版本 ${BuildConfig.VERSION_NAME}", onAbout)
                 SheetRow("开源许可", "GPL-3.0 / LibreDWG / androidx", onLicenses)
-                SheetRow("更多设置项", "待定，等你定条目再加", null)
                 Spacer(Modifier.height(6.dp))
             }
         }
     }
+
+    if (editLimit) {
+        CacheLimitDialog(
+            current = cacheLimitMb,
+            onCancel = { editLimit = false },
+            onConfirm = { editLimit = false; onSetLimit(it) }
+        )
+    }
+
+    if (confirmClear) {
+        CacheClearDialog(
+            text = "将删除 $cacheText 缓存（$cacheCount 张图纸），下次打开需要重新解析。图纸本身不会被删除。",
+            onCancel = { confirmClear = false },
+            onConfirm = { confirmClear = false; onClearCache() }
+        )
+    }
+}
+
+/** 缓存上限：直接填数字，单位 M 固定在右侧 */
+@Composable
+private fun CacheLimitDialog(current: Int, onCancel: () -> Unit, onConfirm: (Int) -> Unit) {
+    var text by remember { mutableStateOf(current.toString()) }
+    val min = 64
+    val max = 8192
+    val value = text.toIntOrNull()
+    val valid = value != null && value in min..max
+
+    Dialog(onDismissRequest = onCancel) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF161B22))
+                .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(18.dp))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("缓存上限", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "按 M 填写，超出后自动清理最久没打开的图纸缓存。\n可填 $min～$max",
+                fontSize = 12.5.sp,
+                color = Color(0xFF8A97A3),
+                textAlign = TextAlign.Center,
+                lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Palette.bg)
+                    .border(
+                        BorderStroke(1.dp, if (text.isEmpty() || valid) Palette.tealLine else Palette.danger),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicTextField(
+                    value = text,
+                    onValueChange = { input -> text = input.filter { it.isDigit() }.take(5) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 22.sp, color = Palette.text),
+                    cursorBrush = SolidColor(Palette.teal),
+                    keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number, imeAction = ImeAction.Done),
+                    modifier = Modifier.weight(1f)
+                )
+                Text("M", fontSize = 13.sp, color = Palette.sub)
+            }
+            if (!valid && text.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "请填 $min～$max 之间的数字",
+                    fontSize = 11.5.sp,
+                    color = Palette.danger,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Start
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                DialogButton(
+                    text = "取消",
+                    modifier = Modifier.weight(1f),
+                    background = Color.Transparent,
+                    borderColor = Color(0x29FFFFFF),
+                    textColor = Color(0xFFC7D3D9),
+                    onClick = onCancel
+                )
+                DialogButton(
+                    text = "确定",
+                    modifier = Modifier.weight(1f),
+                    background = if (valid) Palette.teal else Color(0x2435C2B0),
+                    borderColor = Color.Transparent,
+                    textColor = if (valid) Color(0xFF062A25) else Palette.sub,
+                    enabled = valid,
+                    onClick = { value?.let(onConfirm) }
+                )
+            }
+        }
+    }
+}
+
+/** 清缓存二次确认：确认按钮红色 */
+@Composable
+private fun CacheClearDialog(text: String, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    Dialog(onDismissRequest = onCancel) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF161B22))
+                .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(18.dp))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("清理缓存", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text,
+                fontSize = 12.5.sp,
+                color = Color(0xFF8A97A3),
+                textAlign = TextAlign.Center,
+                lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                DialogButton(
+                    text = "取消",
+                    modifier = Modifier.weight(1f),
+                    background = Color.Transparent,
+                    borderColor = Color(0x29FFFFFF),
+                    textColor = Color(0xFFC7D3D9),
+                    onClick = onCancel
+                )
+                DialogButton(
+                    text = "确定",
+                    modifier = Modifier.weight(1f),
+                    background = Palette.danger,
+                    borderColor = Color.Transparent,
+                    textColor = Color.White,
+                    onClick = onConfirm
+                )
+            }
+        }
+    }
+}
+
+private fun formatSize(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format("%.0f KB", kb)
+    val mb = kb / 1024.0
+    return if (mb < 100) String.format("%.1f MB", mb) else String.format("%.0f MB", mb)
 }
 
 @Composable

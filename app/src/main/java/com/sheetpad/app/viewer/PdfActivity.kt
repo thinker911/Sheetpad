@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import com.sheetpad.app.R
 import com.sheetpad.app.ui.Palette
 import com.sheetpad.app.ui.SheetpadTheme
 import com.sheetpad.pdf.PdfPageView
@@ -111,17 +112,17 @@ private fun PdfScreen(path: String, name: String, onBack: () -> Unit) {
         }
     }
 
-    ViewerScaffold(
-        title = name,
-        subtitle = if (total > 0) "$total 页 · 双指缩放" else "正在打开…",
+    CanvasShell(
         onBack = onBack,
+        progress = if (source == null && error == null) -1f else null,
+        progressLabel = if (source == null && error == null) "正在打开 PDF…" else null,
         actions = listOf(
-            ViewerAction("打印", enabled = source != null) {
+            ViewerAction("打印", enabled = source != null, iconRes = R.drawable.ic_print) {
                 val src = source ?: return@ViewerAction
                 val ok = runCatching { PdfPrinter.print(context, src, name) }.getOrDefault(false)
                 note = if (ok) "已送到系统打印" else "这台设备没有可用的打印服务"
             },
-            ViewerAction("分享", enabled = source != null) {
+            ViewerAction("分享", enabled = source != null, iconRes = R.drawable.ic_share) {
                 val src = source ?: return@ViewerAction
                 scope.launch {
                     val staged = withContext(Dispatchers.IO) { PdfShare.stage(context, src, name) }
@@ -139,17 +140,13 @@ private fun PdfScreen(path: String, name: String, onBack: () -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .height(52.dp)
-                        .background(Palette.bg)
+                        .background(Color(0xD10B1013))
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     PageButton("上一页", page > 0) { pageView?.prevPage() }
-                    Text(
-                        "${page + 1} / $total",
-                        fontSize = 13.sp,
-                        color = Palette.text
-                    )
+                    Text("${page + 1} / $total", fontSize = 13.sp, color = Palette.text)
                     PageButton("下一页", page < total - 1) { pageView?.nextPage() }
                 }
             }

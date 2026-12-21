@@ -26,6 +26,8 @@ import com.hongqi.cadtouch.export.PdfExporter
 import com.hongqi.cadtouch.io.CadFileIo
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.view.CadView
+import com.sheetpad.app.R
+import com.sheetpad.app.data.DerivedCache
 import com.sheetpad.app.ui.MessagePill
 import com.sheetpad.app.ui.SheetpadTheme
 import com.sheetpad.pdf.PdfShare
@@ -34,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
 
 class CadActivity : ComponentActivity() {
 
@@ -63,29 +66,60 @@ class CadActivity : ComponentActivity() {
 private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val cache = remember { DerivedCache(context) }
 
     var doc by remember { mutableStateOf<CadDocument?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf("正在解析图纸…") }
-    var cadView by remember { mutableStateOf<CadView?>(null) }
+    var status by remember { mutableStateOf("正在打开…") }
+    var progress by remember { mutableStateOf<Float?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(path) {
+        val file = File(path)
+        progress = -1f
+        status = "正在打开…"
+        val sha = withContext(Dispatchers.IO) { sha256(file) }
+
+        // 1) 先看缓存：导入时已经预处理过，这里只读几 MB 二进制
+        if (sha != null) {
+            val cached = withContext(Dispatchers.IO) { cache.load(sha) }
+            if (cached != null) {
+                doc = cached
+                status = "${cached.entities.size} 个图形 · ${cached.sourceFormat} · 已用缓存"
+                progress = null
+                return@LaunchedEffect
+            }
+        }
+
+        // 2) 没缓存就解析：DWG 要先转 DXF（拿不到百分比，走不确定进度），解析本身有百分比
+        status = "正在转换 DWG…"
         val result = withContext(Dispatchers.IO) {
-            runCatching { CadFileIo().openLocal(File(path), name) }
+            runCatching {
+                CadFileIo().openLocal(file, name) { percent ->
+                    progress = percent / 100f
+                    status = "正在解析图纸… $percent%"
+                }
+            }
         }
         result.onSuccess { opened ->
             when (opened) {
                 is CadFileIo.OpenResult.Drawing -> {
                     doc = opened.doc
-                    status = "${opened.doc.entities.size} 个图形"
+                    status = "${opened.doc.entities.size} 个图形 · ${opened.doc.sourceFormat}"
+                    progress = null
+                    if (sha != null) {
+                        withContext(Dispatchers.IO) { cache.save(sha, opened.doc) }
+                    }
                 }
 
                 is CadFileIo.OpenResult.Pdf -> error = "这个文件其实是 PDF，请用 PDF 查看器打开"
                 is CadFileIo.OpenResult.Archive -> error = "这个文件是压缩包，先进压缩包再点里面的图纸"
             }
-        }.onFailure { error = it.message ?: it.javaClass.simpleName }
+        }.onFailure { failure ->
+            progress = null
+            error = friendly(failure)
+        }
     }
 
     LaunchedEffect(note) {
@@ -95,12 +129,16 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
         }
     }
 
-    ViewerScaffold(
-        title = name,
-        subtitle = doc?.let { "${it.entities.size} 个图形 · ${it.sourceFormat}" } ?: status,
+    CanvasShell(
         onBack = onBack,
+        progress = if (doc == null && error == null) progress else null,
+        progressLabel = if (doc == null && error == null) status else null,
         actions = listOf(
-            ViewerAction("导出 PDF", enabled = doc != null && !exporting) {
+            ViewerAction(
+                label = "导出整页 PDF",
+                iconRes = R.drawable.ic_file_pdf,
+                enabled = doc != null && !exporting
+            ) {
                 val current = doc ?: return@ViewerAction
                 exporting = true
                 scope.launch {
@@ -123,14 +161,19 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
         )
     ) {
         when {
-            error != null -> ErrorPane(error!!, onBack)
-            doc == null -> Veil(status)
-            else -> Box(Modifier.fillMaxSize().background(Color(0xFF0B1013))) {
+            error != null -> Box(Modifier.fillMaxSize().background(Color(0xFF0B1013))) {
+                ErrorPane(error!!, onBack)
+            }
+
+            doc == null -> Box(Modifier.fillMaxSize().background(Color(0xFF0B1013))) {
+                Veil(status, spinner = false)
+            }
+
+            else -> Box(Modifier.fillMaxSize()) {
                 AndroidView(
                     factory = { ctx ->
                         CadView(ctx).also { view ->
                             view.setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
-                            cadView = view
                         }
                     },
                     update = { view ->
@@ -142,14 +185,42 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     },
                     modifier = Modifier.fillMaxSize()
                 )
-                note?.let { text ->
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 28.dp)
-                    ) { MessagePill(text) }
-                }
             }
         }
+
+        note?.let { text ->
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp)
+            ) { MessagePill(text) }
+        }
+    }
+}
+
+private fun sha256(file: File): String? = runCatching {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(1 shl 16)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    digest.digest().joinToString("") { "%02x".format(it) }
+}.getOrNull()
+
+/** 把技术性异常翻成人话：OOM 就是图太大，别把 ART 原文糊到用户脸上 */
+private fun friendly(t: Throwable): String {
+    if (t is OutOfMemoryError || t.cause is OutOfMemoryError) {
+        return "这张图纸太大，内存不够解析。\n" +
+            "可以先在设置里清一下缓存，或者在电脑上另存为 DXF、按图框拆成几份再打开。"
+    }
+    val msg = t.message ?: t.javaClass.simpleName
+    return if (msg.contains("OutOfMemory", ignoreCase = true)) {
+        "这张图纸太大，内存不够解析。\n建议在电脑上另存为 DXF 后重试。"
+    } else {
+        msg
     }
 }

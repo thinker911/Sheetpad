@@ -36,12 +36,6 @@ import com.sheetpad.app.R
 import com.sheetpad.app.ui.CircleButton
 import com.sheetpad.app.ui.Palette
 
-data class ViewerAction(
-    val label: String,
-    val enabled: Boolean = true,
-    val onClick: () -> Unit
-)
-
 /**
  * 三个查看界面共用的外壳：左上返回、文件名、右侧若干文字操作，下面是画布。
  * 深色底、没有多余的标题栏装饰 —— 看图纸时屏幕边缘越安静越好。

@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import com.hongqi.cadtouch.io.CadFileIo
 import java.security.MessageDigest
 
 /**
@@ -17,7 +18,11 @@ import java.security.MessageDigest
  * 2. 按文件内容 SHA-256 去重，同一份图纸不会存两遍；
  * 3. 不做数量上限，多个文件按顺序来，界面显示 3/7 这样的进度。
  */
-class Importer(private val context: Context, private val store: LibraryStore) {
+class Importer(
+    private val context: Context,
+    private val store: LibraryStore,
+    private val cache: DerivedCache? = null
+) {
 
     data class Outcome(
         val added: Int,
@@ -60,6 +65,9 @@ class Importer(private val context: Context, private val store: LibraryStore) {
                         )
                     )
                     added++
+                    // 导入时就把它解析好存成二进制缓存，之后点开只读几 MB，不用干等十几秒。
+                    // 失败不影响导入本身（压缩包、坏图、DWG 版本不支持都算），打开时再报。
+                    preprocess(sha, target, name, index, uris.size, onProgress)
                 }
             } catch (e: IOException) {
                 failures += "$name（${e.message ?: "读取失败"}）"
@@ -71,6 +79,30 @@ class Importer(private val context: Context, private val store: LibraryStore) {
             onProgress(index + 1, uris.size, name)
         }
         Outcome(added, duplicates, failures)
+    }
+
+    /**
+     * 预处理：DWG / DXF 解析一次并存成二进制快照。
+     * 解析在导入线程（IO）里跑，进度复用导入进度条；任何异常都吞掉，交给打开时兜底。
+     */
+    private fun preprocess(
+        sha: String,
+        file: File,
+        name: String,
+        index: Int,
+        total: Int,
+        onProgress: (done: Int, total: Int, label: String) -> Unit
+    ) {
+        val hook = cache ?: return
+        val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        if (ext != "dwg" && ext != "dxf") return
+        runCatching {
+            onProgress(index, total, "预处理 $name")
+            val opened = CadFileIo().openLocal(file, name) { p ->
+                onProgress(index, total, "预处理 $name $p%")
+            }
+            if (opened is CadFileIo.OpenResult.Drawing) hook.save(sha, opened.doc)
+        }
     }
 
     /** 边拷边算 sha，顺便把大小落到实处；读不到内容返回 null */

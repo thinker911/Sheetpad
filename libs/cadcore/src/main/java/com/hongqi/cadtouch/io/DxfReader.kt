@@ -12,7 +12,12 @@ import com.hongqi.cadtouch.model.PointEntity
 import com.hongqi.cadtouch.model.PolylineEntity
 import com.hongqi.cadtouch.model.TextEntity
 import com.hongqi.cadtouch.model.normalizeDeg
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.FilterInputStream
+import java.io.InputStreamReader
+import java.io.StringReader
 import java.nio.charset.Charset
 import kotlin.math.abs
 import kotlin.math.cos
@@ -34,18 +39,21 @@ class DxfReader {
 
     private data class G(val code: Int, val value: String)
 
-    private class Cursor(private val lines: List<String>) {
-        private var i = 0
-
+    /**
+     * 流式游标：一次只持有一行，不再把整份 DXF 拆成字符串列表。
+     *
+     * 早先的实现按"下标 +2"取码/值对，遇到一行不是数字就整对跳过，
+     * 从此整份文件错位（真实施工图里 MTEXT 内容带裸换行就会触发，实测 11 万实体的图
+     * 解析出 0 个实体）。现在遇到非数字行只前进一行，靠"码必须是数字"这个强约束自动重同步。
+     */
+    private class Cursor(private val reader: BufferedReader) {
         fun next(): G? {
-            while (i + 1 < lines.size) {
-                val codeText = lines[i].trim()
-                val value = lines[i + 1]
-                i += 2
-                val code = codeText.toIntOrNull() ?: continue
+            while (true) {
+                val codeText = reader.readLine() ?: return null
+                val code = codeText.trim().toIntOrNull() ?: continue
+                val value = reader.readLine() ?: return null
                 return G(code, value.trim())
             }
-            return null
         }
     }
 
@@ -54,16 +62,42 @@ class DxfReader {
     private var expandedCount = 0
     private val maxExpanded = 400_000
 
+    /** 解析进度（0~100），可选；大图在手机上看一眼进度条比干等强 */
+    var onProgress: ((Int) -> Unit)? = null
+
     fun readFile(file: File): CadDocument {
-        val bytes = file.readBytes()
-        return readText(decode(bytes), file.name)
+        val charset = sniffCharset(file)
+        val total = file.length().coerceAtLeast(1L)
+        var lastPercent = -1
+        FileInputStream(file).use { input ->
+            val counting = object : FilterInputStream(input) {
+                var read = 0L
+                override fun read(): Int = super.read().also { if (it >= 0) bump(1) }
+                override fun read(b: ByteArray, off: Int, len: Int): Int =
+                    super.read(b, off, len).also { if (it > 0) bump(it) }
+
+                fun bump(n: Int) {
+                    read += n
+                    val p = (read * 100 / total).toInt().coerceIn(0, 100)
+                    if (p != lastPercent) {
+                        lastPercent = p
+                        onProgress?.invoke(p)
+                    }
+                }
+            }
+            val reader = BufferedReader(InputStreamReader(counting, charset), 1 shl 16)
+            return read(reader, file.name)
+        }
     }
 
-    fun readText(text: String, name: String? = null): CadDocument {
+    fun readText(text: String, name: String? = null): CadDocument =
+        read(BufferedReader(StringReader(text), 1 shl 16), name)
+
+    private fun read(reader: BufferedReader, name: String?): CadDocument {
         val doc = CadDocument()
         doc.sourceName = name
         doc.sourceFormat = "DXF"
-        val cur = Cursor(text.split('\n').map { it.trimEnd('\r') })
+        val cur = Cursor(reader)
 
         while (true) {
             val g = cur.next() ?: break
@@ -75,12 +109,14 @@ class DxfReader {
                 "TABLES" -> readTables(cur, doc)
                 "BLOCKS" -> readBlocks(cur)
                 "ENTITIES" -> readEntities(cur, doc)
+                // CLASSES / OBJECTS 我们完全用不上，跳过时不解析、不占内存
                 else -> skipSection(cur)
             }
         }
 
         doc.ensureLayerRefs()
         if (!doc.layers.containsKey("0")) doc.layers["0"] = CadLayer("0")
+        onProgress?.invoke(100)
         return doc
     }
 
@@ -89,13 +125,17 @@ class DxfReader {
     // ---------------------------------------------------------------- 解码
 
     /**
-     * 解码：DXF 2007+ 名义上是 UTF-8，2004 及更早按 $DWGCODEPAGE。
-     * 坑在于 LibreDWG 从 DWG 转出的 DXF 常见「AC1021 版本号 + ANSI_936 代码页」的组合，
-     * 此时只认版本号就会把 GBK 中文读成乱码，所以先按 $DWGCODEPAGE 定，再拿 UTF-8 兜底。
-     * 探测手段是用 ISO-8859-1 做无损字节映射扫 header —— 这一步不会破坏任何字节。
+     * 只嗅探文件头 64KB 决定编码，然后整份按该编码流式读 —— 不再整文件建字符串。
+     *
+     * DXF 2007+ 名义上是 UTF-8，2004 及更早按 $DWGCODEPAGE。坑在于 LibreDWG 从 DWG
+     * 转出的 DXF 常见「AC1021 版本号 + ANSI_936 代码页」的组合，只认版本号会把 GBK
+     * 中文读成乱码，所以先按 $DWGCODEPAGE 定，再拿 UTF-8 兜底。
      */
-    private fun decode(bytes: ByteArray): String {
-        val latin = String(bytes, Charsets.ISO_8859_1)
+    private fun sniffCharset(file: File): Charset {
+        val head = ByteArray(minOf(file.length(), 64L * 1024).toInt())
+        if (head.isEmpty()) return Charsets.UTF_8
+        FileInputStream(file).use { it.read(head) }
+        val latin = String(head, Charsets.ISO_8859_1)
         val cpText = scanTagValue(latin, "\$DWGCODEPAGE")?.uppercase() ?: ""
         val acadVer = scanTagValue(latin, "\$ACADVER")?.uppercase() ?: ""
 
@@ -111,23 +151,10 @@ class DxfReader {
                 cpText.contains("1256") || cpText.contains("1257") || cpText.contains("1258") ->
                 addCharset(ordered, "windows-1252")
         }
-        // DXF 2007（AC1021）起官方约定 UTF-8
         if (acadVer >= "AC1021") addCharset(ordered, "UTF-8")
         addCharset(ordered, "UTF-8")
         addCharset(ordered, "GBK")
-
-        var best: String? = null
-        var fewestBad = Int.MAX_VALUE
-        for (cs in ordered) {
-            val text = runCatching { String(bytes, cs) }.getOrNull() ?: continue
-            val bad = text.count { it == '\uFFFD' }
-            if (bad == 0) return text
-            if (bad < fewestBad) {
-                fewestBad = bad
-                best = text
-            }
-        }
-        return best ?: String(bytes, Charsets.UTF_8)
+        return ordered.firstOrNull() ?: Charsets.UTF_8
     }
 
     private fun addCharset(list: MutableList<Charset>, name: String) {
