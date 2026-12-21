@@ -102,6 +102,20 @@ class CadView @JvmOverloads constructor(
     // ------------------------------------------------------------ 画笔
 
     private val bgPaint = Paint().apply { color = Color.parseColor("#1B1E23") }
+    /**
+     * 背景网格线开关。
+     *
+     * 默认关（v1.0.12 用户口径：CAD 画布不要背景线）。留着绘制代码是因为
+     * 有些施工图对位要靠网格，将来若要提供一个开关只改这个值即可。
+     */
+    var showGrid: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     private val gridMinorPaint = Paint().apply {
         color = Color.parseColor("#262A31"); strokeWidth = 1f; style = Paint.Style.STROKE
     }
@@ -217,6 +231,7 @@ class CadView @JvmOverloads constructor(
         newDoc.ensureModelLayout()
         newDoc.applyLayout(null)
         activeLayoutName = null
+        dropGestureSnapshot()
         maskLookup = null
         maskRef = null
         maskSize = -1
@@ -257,6 +272,7 @@ class CadView @JvmOverloads constructor(
         val d = doc ?: return
         activeLayoutName = name
         d.applyLayout(name)
+        dropGestureSnapshot()
         maskLookup = null
         maskRef = null
         maskSize = -1
@@ -313,6 +329,53 @@ class CadView @JvmOverloads constructor(
         invalidate()
     }
 
+    // ------------------------------------------------------------ 手势位图过渡
+
+    /**
+     * 手势期间的画面快照（v1.0.12）。
+     *
+     * 抖动的根因是"每帧按新比例重画全部图元"：路径重建、抗锯齿每帧成本不一样，
+     * 手指一动画面就跟着跳。这里在手势开始时把当前画面截成一张位图，移动时只做
+     * 一次贴图（缩放/平移折进矩阵，成本恒定），抬手再补一张高清，手感立刻稳。
+     */
+    private var gestureBitmap: Bitmap? = null
+    private var snapScale = 1.0
+    private var snapOffsetX = 0f
+    private var snapOffsetY = 0f
+    private val gestureMatrix = android.graphics.Matrix()
+    private val gesturePaint = Paint().apply {
+        isFilterBitmap = true
+        isAntiAlias = true
+        isDither = true
+    }
+
+    private fun beginGesture() {
+        if (gestureBitmap != null || width <= 0 || height <= 0) return
+        // 快照上限 24MB：屏幕特别大就老实逐帧重画，别为了顺滑把内存撑爆
+        if (width.toLong() * height.toLong() * 4 > 24L * 1024 * 1024) return
+        val bmp = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+            .getOrNull() ?: return
+        renderScene(Canvas(bmp))
+        gestureBitmap = bmp
+        snapScale = scale
+        snapOffsetX = offsetX
+        snapOffsetY = offsetY
+    }
+
+    /** 抬手/取消/换图：丢掉快照，下一帧重画高清 */
+    private fun endGesture() {
+        val bmp = gestureBitmap ?: return
+        gestureBitmap = null
+        bmp.recycle()
+        invalidate()
+    }
+
+    private fun dropGestureSnapshot() {
+        val bmp = gestureBitmap ?: return
+        gestureBitmap = null
+        if (!bmp.isRecycled) bmp.recycle()
+    }
+
     // ------------------------------------------------------------ 绘制
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -321,8 +384,25 @@ class CadView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val snapshot = gestureBitmap
+        if (snapshot != null) {
+            // 手势中：只贴一张快照，缩放/平移折进矩阵，成本恒定
+            val k = (scale / snapScale).toFloat()
+            gestureMatrix.reset()
+            gestureMatrix.postTranslate(-snapOffsetX, -snapOffsetY)
+            gestureMatrix.postScale(k, k)
+            gestureMatrix.postTranslate(offsetX, offsetY)
+            canvas.drawPaint(bgPaint)
+            canvas.drawBitmap(snapshot, gestureMatrix, gesturePaint)
+            drawCursor(canvas)
+            return
+        }
+        renderScene(canvas)
+    }
+
+    private fun renderScene(canvas: Canvas) {
         canvas.drawPaint(bgPaint)
-        drawGrid(canvas)
+        if (showGrid) drawGrid(canvas)
 
         val d = doc
         if (d != null) {
@@ -634,6 +714,7 @@ class CadView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                beginGesture()
                 multiTouch = true
                 dragging = true
             }
@@ -646,6 +727,7 @@ class CadView @JvmOverloads constructor(
                         dragging = true
                     }
                     if (dragging) {
+                        beginGesture()
                         panBy(event.x - lastX, event.y - lastY)
                     }
                     lastX = event.x
@@ -657,6 +739,8 @@ class CadView @JvmOverloads constructor(
             MotionEvent.ACTION_UP -> {
                 if (!dragging && !multiTouch) {
                     handleTap(event.x, event.y)
+                } else {
+                    endGesture()
                 }
                 dragging = false
                 multiTouch = false
@@ -665,6 +749,7 @@ class CadView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                endGesture()
                 dragging = false
                 multiTouch = false
                 parent?.requestDisallowInterceptTouchEvent(false)

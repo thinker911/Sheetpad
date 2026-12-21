@@ -4,7 +4,7 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.0.11**（PDF 顶栏改浮层并换天青描边浮钮、页间 3dp、导入面板收窄到 256dp、CAD 加图层/测量/布局工具条、文件列表最近查看置顶）
+当前版本 **v1.0.12**（CAD 画布去掉背景网格、布局归属改按块记录 owner 判定、缩放/平移手势走位图过渡消除抖动、布局面板标出各布局图元数）
 
 > CAD 内核来自 **[虹图 CAD](https://github.com/wch887292/hongtu-cad)**，感谢原作者以 GPL-3.0 开源。
 

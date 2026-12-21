@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
@@ -233,6 +234,29 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
             }
         }
 
+        // 选中的布局里一个图元都没有：给一句人话，免得用户以为图丢了
+        val emptyLayout = doc?.let { d ->
+            activeLayout != null && (d.layouts.firstOrNull { it.name == activeLayout }?.entityCount ?: 0) == 0
+        } ?: false
+        if (emptyLayout) {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 40.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xB30F1618))
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    "「$activeLayout」里没有图形\n切回模型空间，或在电脑上检查这张布局有没有视口",
+                    fontSize = 12.sp,
+                    color = Palette.sub,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 18.sp
+                )
+            }
+        }
+
         // 底部工具条：三个图标（图层 / 测量 / 布局），常显；图层与布局的面板从图标上方弹出。
         val loaded = doc
         if (loaded != null) {
@@ -270,7 +294,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                 )
 
                 2 -> LayoutPanel(
-                    names = loaded.layouts.map { it.name },
+                    rows = loaded.layouts.map { it.name to it.entityCount },
                     current = activeLayout ?: loaded.layouts.firstOrNull()?.name ?: "模型空间",
                     onPick = { layoutName ->
                         activeLayout = layoutName
@@ -477,10 +501,11 @@ private fun BoxScope.LayerPanel(
 /** 布局面板：模型空间 + 各具名布局 */
 @Composable
 private fun BoxScope.LayoutPanel(
-    names: List<String>,
+    rows: List<Pair<String, Int>>,
     current: String,
     onPick: (String) -> Unit
 ) {
+    val names = rows
     Column(
         Modifier
             .align(Alignment.BottomEnd)
@@ -500,7 +525,9 @@ private fun BoxScope.LayoutPanel(
             modifier = Modifier.padding(start = 12.dp, bottom = 6.dp)
         )
         Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
-            names.forEachIndexed { index, item ->
+            rows.forEachIndexed { index, row ->
+                val item = row.first
+                val count = row.second
                 val selected = item == current
                 Row(
                     Modifier
@@ -526,7 +553,11 @@ private fun BoxScope.LayoutPanel(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        if (index == 0) "模型" else "布局",
+                        when {
+                            index == 0 -> "模型"
+                            count == 0 -> "空"
+                            else -> "$count"
+                        },
                         fontSize = 10.sp,
                         color = if (selected) Palette.accent else Palette.sub
                     )

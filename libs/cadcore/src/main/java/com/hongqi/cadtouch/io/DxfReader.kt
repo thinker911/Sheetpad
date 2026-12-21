@@ -60,11 +60,22 @@ class DxfReader {
 
     private val blocks = LinkedHashMap<String, List<CadEntity>>()
 
-    // ---------------- 布局（v1.0.11） -------------------------------
-    /** 图纸空间实体的下标集合，与 paperOwners 一一对应 */
-    private val paperSets = ArrayList<IntArray>()
-    /** 每条图纸空间实体的 owner 句柄（指向 *Paper_Space* 块记录） */
-    private val paperOwners = ArrayList<String>()
+    // ---------------- 布局（v1.0.11，归属判定 v1.0.12 重写） ----------------
+    /**
+     * owner 句柄 -> 实体下标集合。
+     *
+     * 早先只认 67=1 的"图纸空间实体"，但 LibreDWG 从 DWG 转出的 DXF 常常不带这个标记，
+     * 于是纸面实体全被判成模型空间：布局列表里有条目，点进去却是整张图（v1.0.11 的现场）。
+     * 现在改成按实体自己的 330（owner 块记录句柄）归属：谁的 owner 是某个 LAYOUT 指向的
+     * 块记录，这条实体就属于那个布局，不再依赖 67。
+     */
+    private val ownerSets = LinkedHashMap<String, MutableList<Int>>()
+    /** 带 67=1 的 owner（owner 认不到布局时，作为"纸面孤儿"兜底） */
+    private val ownerPaper = HashSet<String>()
+    /** 连 owner 都没有的纸面实体下标 */
+    private val orphanPaper = ArrayList<Int>()
+    /** BLOCK_RECORD 表：块记录句柄 -> 块名（*Model_Space / *Paper_Space0 ...） */
+    private val blockRecordNames = LinkedHashMap<String, String>()
     /** LAYOUT 对象：块记录句柄 -> 布局名（按文件里的 tab 顺序） */
     private val layoutByHandle = LinkedHashMap<String, String>()
     private val warnings = LinkedHashSet<String>()
@@ -106,8 +117,10 @@ class DxfReader {
         val doc = CadDocument()
         doc.sourceName = name
         doc.sourceFormat = "DXF"
-        paperSets.clear()
-        paperOwners.clear()
+        ownerSets.clear()
+        ownerPaper.clear()
+        orphanPaper.clear()
+        blockRecordNames.clear()
         layoutByHandle.clear()
         val cur = Cursor(reader)
 
@@ -256,40 +269,46 @@ class DxfReader {
      * 至少让用户能把图纸空间那堆图框单独拎出来看，而不是永远糊在模型空间上。
      */
     private fun buildLayouts(doc: CadDocument) {
-        if (paperSets.isEmpty()) {
+        // 布局名先按文件顺序建好：没有实体的空布局也要出现在列表里，否则用户会以为图丢了
+        val grouped = LinkedHashMap<String, MutableList<Int>>()
+        for (name in layoutByHandle.values) grouped.getOrPut(name) { ArrayList() }
+        val orphans = ArrayList<Int>(orphanPaper)
+
+        for ((owner, ranges) in ownerSets) {
+            val name = layoutByHandle[owner]
+            if (name != null) {
+                grouped.getOrPut(name) { ArrayList() }.addAll(ranges)
+                continue
+            }
+            // owner 认不到布局：纸面（67=1 或 *Paper_Space* 块）才算孤儿，模型空间的丢掉
+            val blockName = blockRecordNames[owner]
+            val isPaper = ownerPaper.contains(owner) ||
+                (blockName != null && blockName.startsWith("*Paper_Space", ignoreCase = true))
+            if (isPaper) orphans.addAll(ranges)
+        }
+
+        // 一个布局名都没认到：把这堆纸面实体归到一条"布局"，至少能单独看
+        if (grouped.isEmpty() && orphans.isNotEmpty()) {
+            grouped["布局"] = ArrayList(orphans)
+            orphans.clear()
+        }
+        if (grouped.isEmpty()) {
             doc.layouts.clear()
             doc.layouts.add(CadLayout("模型空间", isModel = true))
             doc.applyLayout(null)
             return
         }
 
-        val grouped = LinkedHashMap<String, MutableList<Int>>()
-        val orphans = ArrayList<Int>()
-        for ((i, set) in paperSets.withIndex()) {
-            val owner = paperOwners.getOrElse(i) { "" }
-            val name = layoutByHandle[owner]
-            if (name == null) {
-                orphans.addAll(set.toList())
-            } else {
-                grouped.getOrPut(name) { ArrayList() }.addAll(set.toList())
-            }
-        }
-        // 没有布局名：所有图纸空间实体归到一条"布局"
-        if (grouped.isEmpty()) {
-            grouped["布局"] = ArrayList(orphans)
-            orphans.clear()
-        }
-
         val layouts = ArrayList<CadLayout>()
         layouts.add(CadLayout("模型空间", isModel = true))
         for ((name, list) in grouped) {
-            layouts.add(CadLayout(name, isModel = false, entityIndices = list.sorted().toIntArray()))
+            layouts.add(CadLayout(name, isModel = false, entityIndices = list.sorted().distinct().toIntArray()))
         }
-        // 找不到归属的零散图纸空间实体，并入第一条具名布局，避免"看不见也选不到"
+        // 找不到归属的零散纸面实体，并入第一条具名布局，避免"看不见也选不到"
         if (orphans.isNotEmpty()) {
             val first = layouts.getOrNull(1)
             if (first != null) {
-                val merged = (first.entityIndices?.toList().orEmpty() + orphans).sorted().toIntArray()
+                val merged = (first.entityIndices?.toList().orEmpty() + orphans).sorted().distinct().toIntArray()
                 layouts[1] = CadLayout(first.name, isModel = false, entityIndices = merged)
             }
         }
@@ -309,12 +328,16 @@ class DxfReader {
 
     private fun readTables(c: Cursor, doc: CadDocument) {
         var record: MutableList<G>? = null
+        var recordType = ""
         while (true) {
             val g = c.next() ?: return
             if (g.code == 0) {
-                record?.let { applyLayerRecord(it, doc) }
+                record?.let {
+                    if (recordType == "BLOCK_RECORD") applyBlockRecord(it) else applyLayerRecord(it, doc)
+                }
+                recordType = g.value
                 record = when (g.value) {
-                    "LAYER" -> mutableListOf()
+                    "LAYER", "BLOCK_RECORD" -> mutableListOf()
                     "ENDSEC" -> return
                     else -> null
                 }
@@ -322,6 +345,13 @@ class DxfReader {
                 record?.add(g)
             }
         }
+    }
+
+    /** 块记录表只要"句柄 -> 块名"，用来认出 *Paper_Space* 系列 */
+    private fun applyBlockRecord(rec: List<G>) {
+        val handle = rec.firstOrNull { it.code == 5 }?.value?.uppercase() ?: return
+        val name = rec.firstOrNull { it.code == 2 }?.value ?: return
+        blockRecordNames[handle] = name
     }
 
     private fun applyLayerRecord(rec: List<G>, doc: CadDocument) {
@@ -400,7 +430,7 @@ class DxfReader {
             if (pts.size >= 2) {
                 val start = doc.entities.size
                 doc.entities.add(PolylineEntity(layer, pts, (flags and 1) != 0, color))
-                notePaper(h, start, doc.entities.size)
+                noteOwner(h, start, doc.entities.size)
             }
             polyHeader = null
             vertices.clear()
@@ -423,7 +453,7 @@ class DxfReader {
                 else -> {
                     val start = doc.entities.size
                     doc.entities.addAll(parseEntities(type, r))
-                    notePaper(r, start, doc.entities.size)
+                    noteOwner(r, start, doc.entities.size)
                 }
             }
             if (type == "INSERT") {
@@ -446,13 +476,24 @@ class DxfReader {
         finishPolyline()
     }
 
-    /** 记一条"这批实体属于图纸空间"，句柄留给 OBJECTS 里的 LAYOUT 去认领 */
-    private fun notePaper(rec: List<G>, start: Int, end: Int) {
+    /**
+     * 记下"这批实体的 owner 是谁"。
+     *
+     * owner（330）指向块记录句柄：模型空间的实体指向 *Model_Space，纸面的指向 *Paper_SpaceN。
+     * OBJECTS 里的 LAYOUT 又各自带一个 330 指向自己的块记录，两边一对就定位到布局。
+     * 不再看 67=1 —— 那个标记 LibreDWG 经常不写，是 v1.0.11「点进去还是整张图」的根因。
+     */
+    private fun noteOwner(rec: List<G>, start: Int, end: Int) {
         if (end <= start) return
         val paper = rec.any { it.code == 67 && it.value.trim() == "1" }
-        if (!paper) return
-        paperSets.add(IntArray(end - start) { start + it })
-        paperOwners.add(rec.firstOrNull { it.code == 330 }?.value?.uppercase() ?: "")
+        val owner = rec.firstOrNull { it.code == 330 }?.value?.uppercase().orEmpty()
+        if (owner.isEmpty()) {
+            if (paper) for (i in start until end) orphanPaper.add(i)
+            return
+        }
+        val list = ownerSets.getOrPut(owner) { ArrayList() }
+        for (i in start until end) list.add(i)
+        if (paper) ownerPaper.add(owner)
     }
 
     // ---------------------------------------------------------------- 图元工厂

@@ -134,4 +134,139 @@ class LayoutParseTest {
         doc.applyLayout(null)
         assertTrue(doc.isAllowed(0))
     }
+
+    /**
+     * v1.0.12：LibreDWG 转出的 DXF 常常不写 67=1，只靠实体 owner（330）归属。
+     * 这份用例里纸面实体没有 67，必须照样归到 LayoutA，模型空间不能把它画进来。
+     */
+    @Test
+    fun ownerAloneAssignsLayoutWithoutFlag67() {
+        val noFlag = """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LINE
+            8
+            0
+            10
+            0.0
+            20
+            0.0
+            11
+            10.0
+            21
+            10.0
+            0
+            CIRCLE
+            8
+            PAPER
+            330
+            AB
+            10
+            100.0
+            20
+            100.0
+            40
+            5.0
+            0
+            ENDSEC
+            0
+            SECTION
+            2
+            OBJECTS
+            0
+            LAYOUT
+            5
+            1F
+            330
+            AA
+            100
+            AcDbLayout
+            1
+            LayoutA
+            330
+            AB
+            0
+            ENDSEC
+            0
+            EOF
+        """.trimIndent()
+        val doc = DxfReader().readText(noFlag, "owner.dxf")
+        assertEquals(2, doc.layouts.size)
+        assertEquals("LayoutA", doc.layouts[1].name)
+        assertEquals(1, doc.layouts[1].entityCount)
+        doc.applyLayout(null)
+        assertTrue(doc.isAllowed(0))
+        assertFalse(doc.isAllowed(1))
+        doc.applyLayout("LayoutA")
+        assertFalse(doc.isAllowed(0))
+        assertTrue(doc.isAllowed(1))
+    }
+
+    /** 只有 *Paper_Space 块记录、没有 LAYOUT 名时，退化成一条「布局」而不是糊回模型空间 */
+    @Test
+    fun paperOwnerWithoutLayoutFallsBack() {
+        val blockRecord = """
+            0
+            SECTION
+            2
+            TABLES
+            0
+            TABLE
+            2
+            BLOCK_RECORD
+            0
+            BLOCK_RECORD
+            5
+            AB
+            2
+            *Paper_Space0
+            0
+            ENDTAB
+            0
+            ENDSEC
+        """.trimIndent()
+        val body = """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LINE
+            8
+            0
+            10
+            0.0
+            20
+            0.0
+            11
+            1.0
+            21
+            1.0
+            0
+            LINE
+            8
+            PAPER
+            330
+            AB
+            10
+            5.0
+            20
+            5.0
+            11
+            6.0
+            21
+            6.0
+            0
+            ENDSEC
+            0
+            EOF
+        """.trimIndent()
+        val doc = DxfReader().readText(blockRecord + "\n" + body, "paper.dxf")
+        assertEquals(2, doc.layouts.size)
+        assertEquals("布局", doc.layouts[1].name)
+        assertEquals(1, doc.layouts[1].entityCount)
+    }
 }
