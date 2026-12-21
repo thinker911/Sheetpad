@@ -75,6 +75,36 @@ import java.util.Locale;
 
 public class PdfViewerActivity extends AppCompatActivity {
 
+    /**
+     * 阅读一律全屏：状态栏与导航栏默认收起，从屏幕边缘上滑可临时唤出。
+     * 顶栏两个浮钮按刘海/状态栏实际高度让位，避免像先前那样压在通知栏上。
+     */
+    private void enterImmersiveMode() {
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        androidx.core.view.WindowInsetsControllerCompat controller =
+                androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        controller.setSystemBarsBehavior(
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+    }
+
+    private void applyTopInsetPadding(android.view.View root) {
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            androidx.core.graphics.Insets bars = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars());
+            androidx.core.graphics.Insets cut = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.displayCutout());
+            int top = Math.max(bars.top, cut.top);
+            if (topMenuLayout != null && topMenuLayout.getPaddingTop() != top) {
+                topMenuLayout.setPadding(
+                        topMenuLayout.getPaddingLeft(), top,
+                        topMenuLayout.getPaddingRight(), topMenuLayout.getPaddingBottom());
+            }
+            return insets;
+        });
+        androidx.core.view.ViewCompat.requestApplyInsets(root);
+    }
+
     /** SAF 的 path 段常带 ":1234" 尾巴或百分号转义，取冒号后的真实路径。 */
     static String cleanPath(String rawPath) {
         if (rawPath == null) return "";
@@ -150,6 +180,9 @@ public class PdfViewerActivity extends AppCompatActivity {
     private ImageView ivBackOrExit, ivUndo, ivSave, ivMore;
     private TextView tvTopTitle, tvAnnotationPageWarning;
     private TextView tvPagePill;
+    private int pillPage = 0;
+    private int pillPageCount = 1;
+    private float shownZoom = 1f;
     private View dividerLine;
     private LinearLayout llEditToolsRow;
     private ImageView ivToolDrag, ivToolDoodle, ivToolText;
@@ -240,6 +273,7 @@ public class PdfViewerActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (getSupportActionBar() != null) getSupportActionBar().hide();
+        enterImmersiveMode();
         setContentView(R.layout.activity_pdf_viewer);
 
         dbHelper = new PdfDbHelper(this);
@@ -252,6 +286,7 @@ public class PdfViewerActivity extends AppCompatActivity {
 
         initViews();
         setupListeners();
+        applyTopInsetPadding(findViewById(R.id.pdf_viewer_root));
         loadPdfFromIntent();
         updateAllColorBlocksUI();
     }
@@ -259,6 +294,7 @@ public class PdfViewerActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        startZoomWatch();
         long generation = SearchPreferences.getCacheClearGeneration(this);
         if (generation != appliedSearchCacheGeneration) {
             appliedSearchCacheGeneration = generation;
@@ -1696,6 +1732,10 @@ public class PdfViewerActivity extends AppCompatActivity {
                     });
                 })
                 .load();
+        // 上游默认只放到 3 倍，看施工图节点远远不够；放到 8 倍，
+        // 再大就只是马赛克，没有意义。
+        pdfView.setMaxZoom(8f);
+        startZoomWatch();
     }
 
     private void initializeReadingStateForDocument() {
@@ -1888,16 +1928,52 @@ public class PdfViewerActivity extends AppCompatActivity {
     }
 
     private void updateReadingTitle(int page, int pageCount) {
+        pillPage = page;
+        pillPageCount = pageCount;
+        refreshPagePill();
+    }
+
+    /** 底部浮层：页码 + 当前放大倍数（1 倍以内不刷，免得贴着一堆 ×1.0） */
+    private void refreshPagePill() {
         if (tvPagePill == null) return;
         if (isEditMode || isSearchMode) {
             tvPagePill.setVisibility(View.GONE);
             return;
         }
-        int safeCount = Math.max(1, pageCount);
-        int safePage = Math.max(0, Math.min(page, safeCount - 1));
-        tvPagePill.setText((safePage + 1) + " / " + safeCount);
+        int safeCount = Math.max(1, pillPageCount);
+        int safePage = Math.max(0, Math.min(pillPage, safeCount - 1));
+        StringBuilder text = new StringBuilder();
+        text.append(safePage + 1).append(" / ").append(safeCount);
+        float zoom = pdfView == null ? 1f : pdfView.getZoom();
+        if (zoom > 1.05f) {
+            text.append("  ×").append(String.format(Locale.US, "%.1f", zoom));
+        }
+        tvPagePill.setText(text.toString());
         tvPagePill.setVisibility(View.VISIBLE);
     }
+
+    /**
+     * 缩放没有回调可用，改用轻量轮询：300ms 看一眼倍数，变了才改字。
+     * 只在页面可见时跑，onPause 里摘掉，不留后台空转。
+     */
+    private void startZoomWatch() {
+        if (pdfView == null) return;
+        pdfView.removeCallbacks(zoomWatch);
+        pdfView.postDelayed(zoomWatch, 300);
+    }
+
+    private final Runnable zoomWatch = new Runnable() {
+        @Override
+        public void run() {
+            if (pdfView == null || isFinishing()) return;
+            float zoom = pdfView.getZoom();
+            if (Math.abs(zoom - shownZoom) > 0.02f) {
+                shownZoom = zoom;
+                refreshPagePill();
+            }
+            pdfView.postDelayed(this, 300);
+        }
+    };
 
     private void updateReadingProgressUi(int page, int pageCount, float positionOffset) {
         if (seekReadingProgress == null || tvReadingProgress == null || readingProgressTracking) {
@@ -2874,6 +2950,7 @@ public class PdfViewerActivity extends AppCompatActivity {
         // Activity 进入后台、被其他应用覆盖或用户返回首页时立即落盘，
         // 不依赖 350 ms 防抖任务是否来得及执行。
         saveCurrentReadingProgressImmediately();
+        if (pdfView != null) pdfView.removeCallbacks(zoomWatch);
         super.onPause();
     }
 

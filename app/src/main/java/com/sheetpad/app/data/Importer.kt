@@ -27,8 +27,17 @@ class Importer(
     data class Outcome(
         val added: Int,
         val duplicates: Int,
+        val skipped: Int,          // 不是图纸 / PDF / 压缩包，直接不收
         val failures: List<String>
     )
+
+    /**
+     * 压缩包不靠扩展名认：甲方发来的「整套图纸.dat」、改过名的 rar 都按魔数走，
+     * 和 CadFileIo 的判定保持一致。
+     */
+    private fun looksArchive(file: File): Boolean = runCatching {
+        com.hongqi.cadtouch.io.ArchiveBook.detect(file) != com.hongqi.cadtouch.io.ArchiveKind.UNKNOWN
+    }.getOrDefault(false)
 
     suspend fun import(
         uris: List<Uri>,
@@ -36,6 +45,7 @@ class Importer(
     ): Outcome = withContext(Dispatchers.IO) {
         var added = 0
         var duplicates = 0
+        var skipped = 0
         val failures = mutableListOf<String>()
 
         uris.forEachIndexed { index, uri ->
@@ -44,13 +54,19 @@ class Importer(
             val temp = File(context.cacheDir, "import-${System.nanoTime()}.part")
             try {
                 val sha = copyAndHash(uri, temp)
+                val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+                val kind = FileKinds.of(ext) ?: if (looksArchive(temp)) FileKind.ZIP else null
                 if (sha == null) {
                     failures += name
+                } else if (kind == null) {
+                    // 只收 CAD / PDF / 压缩包：相册照片、聊天里的文档一律不进库，
+                    // 免得首页混进一堆打不开的东西
+                    skipped++
                 } else if (store.has(sha)) {
                     duplicates++
                 } else {
-                    val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT).ifBlank { "dat" }
-                    val target = store.fileOf(sha, ext)
+                    val extSafe = ext.ifBlank { "dat" }
+                    val target = store.fileOf(sha, extSafe)
                     if (!temp.renameTo(target)) {
                         temp.copyTo(target, overwrite = true)
                         temp.delete()
@@ -59,7 +75,7 @@ class Importer(
                         LibraryFile(
                             sha = sha,
                             name = name,
-                            ext = ext,
+                            ext = extSafe,
                             size = target.length(),
                             savedAt = System.currentTimeMillis()
                         )
@@ -78,7 +94,7 @@ class Importer(
             }
             onProgress(index + 1, uris.size, name)
         }
-        Outcome(added, duplicates, failures)
+        Outcome(added, duplicates, skipped, failures)
     }
 
     /**
@@ -90,6 +106,9 @@ class Importer(
         val temp = File(context.cacheDir, "import-${System.nanoTime()}.part")
         try {
             val sha = copyAndHash(uri, temp) ?: return@withContext null
+            val extRaw = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+            // 外部"用阅图打开"进来的也守同一道门：不是图纸/PDF/压缩包就不收
+            if (FileKinds.of(extRaw) == null && !looksArchive(temp)) return@withContext null
             store.list().firstOrNull { it.sha == sha }?.let {
                 temp.delete()
                 return@withContext it

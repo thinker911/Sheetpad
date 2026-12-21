@@ -4,7 +4,7 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.0.07**（全局换色：图标改 45° 蓝渐变，强调色由天青换成图标蓝）
+当前版本 **v1.0.09**（PDF 页沉浸全屏、放大上限 8 倍并显示倍数、导入只收图纸类）
 
 > CAD 内核来自 **[虹图 CAD](https://github.com/wch887292/hongtu-cad)**，感谢原作者以 GPL-3.0 开源。
 

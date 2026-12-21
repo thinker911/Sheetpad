@@ -147,6 +147,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val parts = mutableListOf<String>()
         if (outcome.added > 0) parts += "已导入 ${outcome.added} 个文件"
         if (outcome.duplicates > 0) parts += "跳过 ${outcome.duplicates} 个重复"
+        if (outcome.skipped > 0) parts += "跳过 ${outcome.skipped} 个非图纸文件"
         if (outcome.failures.isNotEmpty()) parts += "${outcome.failures.size} 个失败"
         if (parts.isEmpty()) return "没有可导入的文件"
         return parts.joinToString("，")

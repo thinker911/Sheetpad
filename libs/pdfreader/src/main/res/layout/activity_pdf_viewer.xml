@@ -576,14 +576,14 @@
             android:layout_marginBottom="18dp"
             android:background="@drawable/bg_sp_pill"
             android:gravity="center"
-            android:minWidth="92dp"
-            android:paddingStart="18dp"
-            android:paddingTop="8dp"
-            android:paddingEnd="18dp"
-            android:paddingBottom="8dp"
+            android:minWidth="86dp"
+            android:paddingStart="16dp"
+            android:paddingTop="7dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="7dp"
             android:singleLine="true"
             android:textColor="#CFDCE1"
-            android:textSize="13sp"
+            android:textSize="12dp"
             android:visibility="gone" />
 
         <LinearLayout
