@@ -1,0 +1,107 @@
+package com.sheetpad.app.data
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+
+/**
+ * 导入：把系统文件选择器给的 Uri 复制进 APP 私有目录。
+ *
+ * 三条硬规矩（用户定稿）：
+ * 1. 只复制，不删手机里的原件；
+ * 2. 按文件内容 SHA-256 去重，同一份图纸不会存两遍；
+ * 3. 不做数量上限，多个文件按顺序来，界面显示 3/7 这样的进度。
+ */
+class Importer(private val context: Context, private val store: LibraryStore) {
+
+    data class Outcome(
+        val added: Int,
+        val duplicates: Int,
+        val failures: List<String>
+    )
+
+    suspend fun import(
+        uris: List<Uri>,
+        onProgress: (done: Int, total: Int, label: String) -> Unit = { _, _, _ -> }
+    ): Outcome = withContext(Dispatchers.IO) {
+        var added = 0
+        var duplicates = 0
+        val failures = mutableListOf<String>()
+
+        uris.forEachIndexed { index, uri ->
+            val name = queryName(uri) ?: "未命名-${index + 1}"
+            onProgress(index, uris.size, name)
+            val temp = File(context.cacheDir, "import-${System.nanoTime()}.part")
+            try {
+                val sha = copyAndHash(uri, temp)
+                if (sha == null) {
+                    failures += name
+                } else if (store.has(sha)) {
+                    duplicates++
+                } else {
+                    val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT).ifBlank { "dat" }
+                    val target = store.fileOf(sha, ext)
+                    if (!temp.renameTo(target)) {
+                        temp.copyTo(target, overwrite = true)
+                        temp.delete()
+                    }
+                    store.add(
+                        LibraryFile(
+                            sha = sha,
+                            name = name,
+                            ext = ext,
+                            size = target.length(),
+                            savedAt = System.currentTimeMillis()
+                        )
+                    )
+                    added++
+                }
+            } catch (e: IOException) {
+                failures += "$name（${e.message ?: "读取失败"}）"
+            } catch (e: SecurityException) {
+                failures += "$name（没有读取权限）"
+            } finally {
+                if (temp.exists()) temp.delete()
+            }
+            onProgress(index + 1, uris.size, name)
+        }
+        Outcome(added, duplicates, failures)
+    }
+
+    /** 边拷边算 sha，顺便把大小落到实处；读不到内容返回 null */
+    private fun copyAndHash(uri: Uri, temp: File): String? {
+        val input = context.contentResolver.openInputStream(uri) ?: return null
+        input.use { source ->
+            temp.outputStream().use { out ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(1 shl 16)
+                while (true) {
+                    val read = source.read(buffer)
+                    if (read <= 0) break
+                    digest.update(buffer, 0, read)
+                    out.write(buffer, 0, read)
+                }
+                out.flush()
+                return digest.digest().joinToString("") { "%02x".format(it) }
+            }
+        }
+    }
+
+    private fun queryName(uri: Uri): String? {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (index >= 0) return cursor.getString(index)
+                    }
+                }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+}

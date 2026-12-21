@@ -1,0 +1,61 @@
+apply plugin: 'com.android.application'
+
+// 版本号统一由根目录 gradle.properties 给，别在两处各写一份
+def sheetpadVersionName = (project.findProperty('sheetpad.versionName') ?: '1.0.02').toString()
+def sheetpadVersionCode = (project.findProperty('sheetpad.versionCode') ?: '2').toString().toInteger()
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+android {
+    namespace 'com.sheetpad.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.sheetpad'
+        minSdk 24
+        targetSdk 36
+        versionCode sheetpadVersionCode
+        versionName sheetpadVersionName
+        // LibreDWG 只给了这两个 ABI，x86 装上去也读不了 DWG，干脆不放
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            // 自签名即可：这是侧装的开源工具，不上商店；用 debug 签名省一个密钥文件要管
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+    }
+}
+
+dependencies {
+    implementation project(':libs:cadcore')
+    implementation project(':libs:pdfview')
+
+    implementation platform('androidx.compose:compose-bom:2025.06.01')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.activity:activity-compose:1.9.3'
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+
+    testImplementation 'junit:junit:4.13.2'
+}

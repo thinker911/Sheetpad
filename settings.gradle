@@ -17,3 +17,5 @@ rootProject.name = "Sheetpad"
 // 内核：只收仓储内的解析 / 渲染能力，不含任何上游界面代码
 include ':libs:cadcore'   // DWG(LibreDWG JNI) + DXF + 几何模型 + 画布 + 导出 PDF
 include ':libs:pdfview'   // PDF 查看（系统 PdfRenderer）+ 自由缩放 + 打印 + 共享
+
+include ':app'            // 界面（Compose）+ 文件库 + 导入 / 多选 / 收藏

@@ -4,7 +4,7 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.0.01**（内核版，尚未带应用界面）
+当前版本 **v1.0.02**（首个带界面的可用版本）
 
 > CAD 内核来自 **[虹图 CAD](https://github.com/wch887292/hongtu-cad)**，感谢原作者以 GPL-3.0 开源。
 
@@ -20,17 +20,17 @@
 
 不联网：应用不声明 `INTERNET` 权限，系统层面就没有联网能力。
 
-功能边界与验收标准见 **[docs/SPEC.md](docs/SPEC.md)**。
+功能边界与验收标准见 **[docs/SPEC.md](docs/SPEC.md)**，界面定稿见 **[docs/UI.md](docs/UI.md)**。
 
 ## 路线图
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| M1 | DWG/DXF 查看、图层、测量、自由缩放 | 内核已就位，界面待写 |
-| M2 | PDF 查看与自由缩放 | `libs/pdfview` 已写，未编译验证 |
-| M3 | 导出 PDF、共享、打印 | 代码已就位，未编译验证 |
-| M4 | 缩略图首页、最近记录、图框页签 | 规划中 |
-| — | 大图性能：空间索引 + 包围盒缓存 | **待做**，当前实现 20 万实体会掉帧 |
+| M1 | DWG/DXF 查看、自由缩放 | **已上**：`app` 里点开即看 |
+| M2 | PDF 查看与自由缩放 | **已上**：单页 + 自由缩放 + 翻页 |
+| M3 | 导出 PDF、共享、打印 | **已上**：CAD 导出整图一页；PDF 走系统打印 / 分享 |
+| M4 | 首页、收藏、最近记录、多选导入 | **已上**（图框页签仍未做） |
+| — | 大图性能：空间索引 | **已做**，20 万实体视口查询 2.05ms → 0.15ms |
 
 ## 内核组成
 
@@ -40,12 +40,13 @@
 |---|---|---|
 | `libs/cadcore` | DWG（LibreDWG JNI，含预编译 so）、DXF 读写、图元与几何模型、画布 View、导出 PDF | 虹图 CAD + 自写导出 |
 | `libs/pdfview` | PDF 查看、自由缩放、打印适配器、共享 | 自写，基于系统 `PdfRenderer` |
+| `app` | 界面（Compose）、文件库、导入 / 多选 / 收藏、三个查看界面 | 自写 |
 
 细节见 **[docs/kernel/INTEGRATION.md](docs/kernel/INTEGRATION.md)**。
 
 ## 技术栈
 
-- Kotlin + 原生 View，不做 Compose，保持包体和启动速度
+- Kotlin；界面用 Compose（Material3），两块画布（CAD / PDF）仍是原生 View —— 手感与性能要自己控
 - DWG 走预编译的 LibreDWG JNI，不需要 NDK 重建
 - PDF 走系统 `PdfRenderer`，PDF 导出走系统 `PdfDocument`，**不打包任何第三方 PDF 库**
 - 打印走 `PrintManager`，共享走 `FileProvider`
@@ -54,10 +55,16 @@
 ## 构建
 
 ```bash
+# 内核
 ./gradlew :libs:cadcore:assembleDebug :libs:pdfview:assembleDebug
+# 应用（APK 落在 app/build/outputs/apk/release/）
+./gradlew :app:assembleRelease
+# 宿主机上能跑的部分（DXF 解析、压缩包索引、列表逻辑）
+./gradlew :libs:cadcore:testDebugUnitTest :app:testDebugUnitTest
 ```
 
-需要 Android SDK（compileSdk 36）。应用模块尚未开始。
+需要 Android SDK（compileSdk 36）。`app` 的 release 直接用 debug 签名 —— 这是侧装工具，
+不上商店，省一个密钥文件要管。
 
 ## 致谢
 

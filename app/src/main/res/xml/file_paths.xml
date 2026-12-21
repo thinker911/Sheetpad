@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 覆盖 pdfview 里的同名资源：既要它原有的 cache 目录，也要把库目录暴露给 PdfRenderer / 分享 -->
+<paths>
+    <cache-path name="shared" path="shared/" />
+    <cache-path name="exports" path="exports/" />
+    <files-path name="library" path="sheetpad/" />
+</paths>
