@@ -40,6 +40,22 @@ object AciColors {
         return hsvToArgb(hue.toFloat(), saturation.toFloat(), value.toFloat())
     }
 
+    /**
+     * 白底（打印 / 导出 PDF）配色：白色转黑，高亮度色压暗。
+     * 图纸里大量 ACI 2 黄、4 青在白纸上几乎看不见，不压暗打出来就是空白。
+     */
+    fun forLightCanvas(aci: Int): Int {
+        val c = of(aci)
+        if (c == 0xFFFFFFFF.toInt()) return 0xFF000000.toInt()
+        val r = android.graphics.Color.red(c)
+        val g = android.graphics.Color.green(c)
+        val b = android.graphics.Color.blue(c)
+        val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+        if (lum <= 0.70f) return c
+        val k = 0.55f
+        return android.graphics.Color.rgb((r * k).toInt(), (g * k).toInt(), (b * k).toInt())
+    }
+
     /** 深色画布上，纯黑线（ACI 7 在某些图纸里代表黑）统一显示成浅色 */
     fun forDarkCanvas(aci: Int): Int {
         val c = of(aci)

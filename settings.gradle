@@ -15,6 +15,5 @@ dependencyResolutionManagement {
 rootProject.name = "Sheetpad"
 
 // 内核：只收仓储内的解析 / 渲染能力，不含任何上游界面代码
-include ':libs:cadcore'   // DWG(LibreDWG JNI) + DXF + 几何模型 + 画布
-include ':libs:pdfium'    // PDFium JNI 绑定（.so 需自行编译，见 docs/kernel/INTEGRATION.md）
-include ':libs:pdfcore'   // PDF 渲染视图 / 手势 / 文字层
+include ':libs:cadcore'   // DWG(LibreDWG JNI) + DXF + 几何模型 + 画布 + 导出 PDF
+include ':libs:pdfview'   // PDF 查看（系统 PdfRenderer）+ 自由缩放 + 打印 + 共享
