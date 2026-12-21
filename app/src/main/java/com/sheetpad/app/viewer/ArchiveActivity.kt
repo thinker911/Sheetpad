@@ -148,7 +148,7 @@ private fun ArchiveScreen(path: String, name: String, onBack: () -> Unit) {
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("← 上一层", fontSize = 13.sp, color = Palette.teal)
+                        Text("← 上一层", fontSize = 13.sp, color = Palette.accent)
                         Spacer(Modifier.width(10.dp))
                         Text(
                             "/" + (dir ?: ""),
@@ -205,7 +205,7 @@ private fun ArchiveRow(item: ZipItem, onClick: () -> Unit) {
         val (icon, tint) = when {
             item.isDir -> R.drawable.ic_folder to Palette.sub
             item.ext == "pdf" -> R.drawable.ic_file_pdf to Palette.pdfAmber
-            item.ext in setOf("dwg", "dxf") -> R.drawable.ic_file_cad to Palette.teal
+            item.ext in setOf("dwg", "dxf") -> R.drawable.ic_file_cad to Palette.accent
             item.isNestedArchive -> R.drawable.ic_file_zip to Palette.zipBlue
             else -> R.drawable.ic_folder to Palette.sub
         }
@@ -240,7 +240,7 @@ private fun ArchiveRow(item: ZipItem, onClick: () -> Unit) {
             Text(
                 if (item.isNestedArchive) "进入" else "打开",
                 fontSize = 12.sp,
-                color = Palette.teal
+                color = Palette.accent
             )
         }
     }

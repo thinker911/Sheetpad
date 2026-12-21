@@ -12,7 +12,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * 配色照 docs/brand 取样定：天青 #35C2B0 是主色，纸底/墨色只用在图标上，
+ * 配色照 docs/brand 取样定：主色取自图标渐变中段（v1.0.07 起为蓝 #1FA8E4），纸底/墨色只用在图标上，
  * 界面本身走深色（看图纸时深底最不抢眼）。
  */
 object Palette {
@@ -21,9 +21,9 @@ object Palette {
     val cardHi = Color(0xFF1D262D)
     val text = Color(0xFFE9EFF2)
     val sub = Color(0xFF7C8A92)
-    val teal = Color(0xFF35C2B0)
-    val tealSoft = Color(0x2435C2B0)      // .14
-    val tealLine = Color(0x8C35C2B0)      // .55
+    val accent = Color(0xFF1FA8E4)
+    val accentSoft = Color(0x241FA8E4)    // .14
+    val accentLine = Color(0x8C1FA8E4)    // .55
     val danger = Color(0xFFFF5D5D)
     val dangerSoft = Color(0x21FF5D5D)    // .13
     val dangerLine = Color(0x73FF5D5D)    // .45
@@ -45,8 +45,8 @@ fun SheetpadTheme(content: @Composable () -> Unit) {
     @Suppress("UNUSED_VARIABLE") val dark = isSystemInDarkTheme()
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = Palette.teal,
-            onPrimary = Color(0xFF062A25),
+            primary = Palette.accent,
+            onPrimary = Color(0xFF03202C),
             background = Palette.bg,
             onBackground = Palette.text,
             surface = Palette.card,

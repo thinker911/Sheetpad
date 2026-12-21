@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 图标底色：与 docs/brand 里的 H2 天青底一致 -->
-    <color name="ic_launcher_background">#35C2B0</color>
+    <!-- 旧系统/退化场景下的纯色兜底，与图标渐变的深端取同一个值 -->
+    <color name="ic_launcher_background">#0277BD</color>
 </resources>

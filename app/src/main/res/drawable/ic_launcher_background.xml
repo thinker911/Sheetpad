@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自适应图标背景：左上亮、右下深的 45° 蓝渐变。
+
+  Android 的 gradient angle 是「从 0° 逆时针转」，0° 为左→右；
+  315° = 起点在左上角、终点在右下角，正是我们要的方向。
+  换方向时只改 angle，别改 start/end 的顺序，否则亮端会跑到右下。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:startColor="#12BEF5"
+        android:endColor="#0277BD"
+        android:type="linear" />
+</shape>

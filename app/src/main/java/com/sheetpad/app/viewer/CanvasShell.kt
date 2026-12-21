@@ -126,7 +126,7 @@ fun CanvasShell(
                                         Icon(
                                             painterResource(res),
                                             contentDescription = null,
-                                            tint = if (action.enabled) Palette.teal else Palette.sub,
+                                            tint = if (action.enabled) Palette.accent else Palette.sub,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -178,14 +178,14 @@ fun CanvasShell(
                     // -1f = 不确定进度（DWG 转换阶段拿不到百分比，让它自己动，别让人以为卡死）
                     LinearProgressIndicator(
                         modifier = barModifier,
-                        color = Palette.teal,
+                        color = Palette.accent,
                         trackColor = Color(0x14FFFFFF)
                     )
                 } else {
                     LinearProgressIndicator(
                         progress = { progress.coerceIn(0f, 1f) },
                         modifier = barModifier,
-                        color = Palette.teal,
+                        color = Palette.accent,
                         trackColor = Color(0x14FFFFFF)
                     )
                 }

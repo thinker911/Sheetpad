@@ -88,7 +88,7 @@ fun ViewerScaffold(
                 Text(
                     text = action.label,
                     fontSize = 13.sp,
-                    color = if (action.enabled) Palette.teal else Palette.sub,
+                    color = if (action.enabled) Palette.accent else Palette.sub,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = action.enabled, onClick = action.onClick)
@@ -112,7 +112,7 @@ fun Veil(text: String, spinner: Boolean = true) {
         verticalArrangement = Arrangement.Center
     ) {
         if (spinner) {
-            CircularProgressIndicator(color = Palette.teal, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+            CircularProgressIndicator(color = Palette.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
             Spacer(Modifier.height(14.dp))
         }
         Text(text, fontSize = 13.sp, color = Palette.sub, textAlign = TextAlign.Center)

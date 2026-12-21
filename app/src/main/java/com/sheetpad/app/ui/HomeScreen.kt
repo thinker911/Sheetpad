@@ -236,7 +236,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
 
                 if (vm.loading) {
                     CircularProgressIndicator(
-                        color = Palette.teal,
+                        color = Palette.accent,
                         modifier = Modifier.align(Alignment.Center).size(28.dp)
                     )
                 }
@@ -260,7 +260,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator(color = Palette.teal, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    CircularProgressIndicator(color = Palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(
                         "正在导入 ${p.done}/${p.total}" + if (p.label.isNotBlank()) "　${p.label}" else "",
@@ -373,13 +373,13 @@ private fun TopBar(
             CircleButton(
                 onClick = onSelectAll,
                 modifier = Modifier.align(Alignment.CenterStart),
-                background = if (allSelected) Palette.teal else Palette.card,
+                background = if (allSelected) Palette.accent else Palette.card,
                 borderColor = if (allSelected) null else Palette.line
             ) {
                 Icon(
                     painter = painterResource(if (allSelected) R.drawable.ic_check_none else R.drawable.ic_check_all),
                     contentDescription = if (allSelected) "取消全选" else "全选",
-                    tint = if (allSelected) Color(0xFF062A25) else Palette.teal,
+                    tint = if (allSelected) Color(0xFF062A25) else Palette.accent,
                     modifier = Modifier.size(21.dp)
                 )
             }
@@ -418,7 +418,7 @@ private fun TopBar(
                             "$selectedCount",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Palette.teal
+                            color = Palette.accent
                         )
                         Text(" 项", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Palette.text)
                     }
@@ -466,7 +466,7 @@ private fun TopBar(
             CircleButton(
                 onClick = onImport,
                 modifier = Modifier.align(Alignment.CenterEnd),
-                background = Palette.teal,
+                background = Palette.accent,
                 borderColor = null
             ) {
                 Icon(
@@ -498,7 +498,7 @@ private fun TabItem(label: String, selected: Boolean, onClick: () -> Unit) {
                 .width(30.dp)
                 .height(3.dp)
                 .clip(RoundedCornerShape(2.dp))
-                .background(if (selected) Palette.teal else Color.Transparent)
+                .background(if (selected) Palette.accent else Color.Transparent)
         )
     }
 }
@@ -531,7 +531,7 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit, modifier
                 onValueChange = onValueChange,
                 singleLine = true,
                 textStyle = TextStyle(fontSize = 13.sp, color = Palette.text),
-                cursorBrush = SolidColor(Palette.teal),
+                cursorBrush = SolidColor(Palette.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -764,14 +764,14 @@ private fun SettingsSheet(
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Palette.tealSoft)
+                            .background(Palette.accentSoft)
                             .combinedClickable(enabled = cacheCount > 0) { confirmClear = true }
                             .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
                         Text(
                             "清理",
                             fontSize = 12.5.sp,
-                            color = if (cacheCount > 0) Palette.teal else Palette.sub
+                            color = if (cacheCount > 0) Palette.accent else Palette.sub
                         )
                     }
                 }
@@ -842,7 +842,7 @@ private fun CacheLimitDialog(current: Int, onCancel: () -> Unit, onConfirm: (Int
                     .clip(RoundedCornerShape(12.dp))
                     .background(Palette.bg)
                     .border(
-                        BorderStroke(1.dp, if (text.isEmpty() || valid) Palette.tealLine else Palette.danger),
+                        BorderStroke(1.dp, if (text.isEmpty() || valid) Palette.accentLine else Palette.danger),
                         RoundedCornerShape(12.dp)
                     )
                     .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -853,7 +853,7 @@ private fun CacheLimitDialog(current: Int, onCancel: () -> Unit, onConfirm: (Int
                     onValueChange = { input -> text = input.filter { it.isDigit() }.take(5) },
                     singleLine = true,
                     textStyle = TextStyle(fontSize = 22.sp, color = Palette.text),
-                    cursorBrush = SolidColor(Palette.teal),
+                    cursorBrush = SolidColor(Palette.accent),
                     keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number, imeAction = ImeAction.Done),
                     modifier = Modifier.weight(1f)
                 )
@@ -882,7 +882,7 @@ private fun CacheLimitDialog(current: Int, onCancel: () -> Unit, onConfirm: (Int
                 DialogButton(
                     text = "确定",
                     modifier = Modifier.weight(1f),
-                    background = if (valid) Palette.teal else Color(0x2435C2B0),
+                    background = if (valid) Palette.accent else Color(0x241FA8E4),
                     borderColor = Color.Transparent,
                     textColor = if (valid) Color(0xFF062A25) else Palette.sub,
                     enabled = valid,

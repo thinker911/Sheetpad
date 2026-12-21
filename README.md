@@ -4,7 +4,7 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.0.06**（PDF 换成 PDFium 阅读内核：连续画布、文本/OCR 搜索、批注）
+当前版本 **v1.0.07**（全局换色：图标改 45° 蓝渐变，强调色由天青换成图标蓝）
 
 > CAD 内核来自 **[虹图 CAD](https://github.com/wch887292/hongtu-cad)**，感谢原作者以 GPL-3.0 开源。
 

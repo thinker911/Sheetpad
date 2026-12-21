@@ -78,9 +78,9 @@ fun FilterChip(
         modifier = modifier
             .height(44.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(if (selected) Palette.tealSoft else Palette.card)
+            .background(if (selected) Palette.accentSoft else Palette.card)
             .border(
-                BorderStroke(if (selected) 1.5.dp else 0.dp, if (selected) Palette.teal else Color.Transparent),
+                BorderStroke(if (selected) 1.5.dp else 0.dp, if (selected) Palette.accent else Color.Transparent),
                 RoundedCornerShape(22.dp)
             )
             .combinedClickable(onClick = onClick),
@@ -90,7 +90,7 @@ fun FilterChip(
             text = label,
             fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) Palette.teal else Color(0xFFC3D0D6)
+            color = if (selected) Palette.accent else Color(0xFFC3D0D6)
         )
     }
 }
@@ -98,7 +98,7 @@ fun FilterChip(
 @Composable
 private fun KindIcon(kind: FileKind?) {
     val (icon, tint) = when (kind) {
-        FileKind.CAD -> R.drawable.ic_file_cad to Palette.teal
+        FileKind.CAD -> R.drawable.ic_file_cad to Palette.accent
         FileKind.PDF -> R.drawable.ic_file_pdf to Palette.pdfAmber
         FileKind.ZIP -> R.drawable.ic_file_zip to Palette.zipBlue
         null -> R.drawable.ic_folder to Palette.sub
@@ -116,7 +116,7 @@ private fun KindIcon(kind: FileKind?) {
 }
 
 private fun badgeColors(kind: FileKind?): Pair<Color, Color> = when (kind) {
-    FileKind.CAD -> Palette.teal to Palette.tealSoft
+    FileKind.CAD -> Palette.accent to Palette.accentSoft
     FileKind.PDF -> Palette.pdfAmber to Color(0x21E7B36A)
     FileKind.ZIP -> Palette.zipBlue to Color(0x218FB6D6)
     null -> Palette.sub to Color(0x148A97A3)
@@ -139,9 +139,9 @@ fun FileRow(
             .fillMaxWidth()
             .height(74.dp)
             .clip(shape)
-            .background(if (selected) Palette.tealSoft else Palette.card)
+            .background(if (selected) Palette.accentSoft else Palette.card)
             .border(
-                BorderStroke(if (selected) 1.25.dp else 1.dp, if (selected) Palette.tealLine else Palette.line),
+                BorderStroke(if (selected) 1.25.dp else 1.dp, if (selected) Palette.accentLine else Palette.line),
                 shape
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
@@ -189,7 +189,7 @@ fun FileRow(
             Icon(
                 painter = painterResource(if (selected) R.drawable.ic_check_circle else R.drawable.ic_ring),
                 contentDescription = if (selected) "已选中" else "未选中",
-                tint = if (selected) Palette.teal else Color(0xFF5C6A72),
+                tint = if (selected) Palette.accent else Color(0xFF5C6A72),
                 modifier = Modifier.size(23.dp)
             )
         } else {
@@ -202,7 +202,7 @@ fun FileRow(
                 Icon(
                     painter = painterResource(if (file.favorite) R.drawable.ic_star else R.drawable.ic_star_border),
                     contentDescription = if (file.favorite) "取消收藏" else "收藏",
-                    tint = if (file.favorite) Palette.teal else Color(0xFF7F8D95),
+                    tint = if (file.favorite) Palette.accent else Color(0xFF7F8D95),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -231,7 +231,7 @@ fun EmptyArt(modifier: Modifier = Modifier, star: Boolean = false) {
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             path.close()
-            drawPath(path, Palette.teal, style = Stroke(width = 3f))
+            drawPath(path, Palette.accent, style = Stroke(width = 3f))
             return@Canvas
         }
 
@@ -241,14 +241,14 @@ fun EmptyArt(modifier: Modifier = Modifier, star: Boolean = false) {
         val top = h * 0.16f
         // 后面两张纸，露出边角表示"一叠图纸"
         drawRoundRect(
-            color = Palette.teal.copy(alpha = 0.35f),
+            color = Palette.accent.copy(alpha = 0.35f),
             topLeft = Offset(left + sheetW * 0.14f, top - sheetH * 0.10f),
             size = Size(sheetW, sheetH),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
             style = stroke
         )
         drawRoundRect(
-            color = Palette.teal.copy(alpha = 0.6f),
+            color = Palette.accent.copy(alpha = 0.6f),
             topLeft = Offset(left + sheetW * 0.07f, top - sheetH * 0.05f),
             size = Size(sheetW, sheetH),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
@@ -256,28 +256,28 @@ fun EmptyArt(modifier: Modifier = Modifier, star: Boolean = false) {
         )
         // 最前面那张：外框 + 一道墙线 + 一个小圆
         drawRoundRect(
-            color = Palette.teal,
+            color = Palette.accent,
             topLeft = Offset(left, top),
             size = Size(sheetW, sheetH),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
             style = stroke
         )
         drawLine(
-            color = Palette.teal.copy(alpha = 0.8f),
+            color = Palette.accent.copy(alpha = 0.8f),
             start = Offset(left + sheetW * 0.14f, top + sheetH * 0.30f),
             end = Offset(left + sheetW * 0.86f, top + sheetH * 0.30f),
             strokeWidth = 2.2f,
             cap = StrokeCap.Round
         )
         drawLine(
-            color = Palette.teal.copy(alpha = 0.8f),
+            color = Palette.accent.copy(alpha = 0.8f),
             start = Offset(left + sheetW * 0.14f, top + sheetH * 0.30f),
             end = Offset(left + sheetW * 0.14f, top + sheetH * 0.72f),
             strokeWidth = 2.2f,
             cap = StrokeCap.Round
         )
         drawCircle(
-            color = Palette.teal.copy(alpha = 0.9f),
+            color = Palette.accent.copy(alpha = 0.9f),
             radius = sheetW * 0.07f,
             center = Offset(left + sheetW * 0.58f, top + sheetH * 0.55f),
             style = stroke
@@ -285,20 +285,20 @@ fun EmptyArt(modifier: Modifier = Modifier, star: Boolean = false) {
         // 底部一道尺寸线，带两端小竖线
         val y = top + sheetH + h * 0.16f
         drawLine(
-            color = Palette.teal.copy(alpha = 0.85f),
+            color = Palette.accent.copy(alpha = 0.85f),
             start = Offset(left, y),
             end = Offset(left + sheetW, y),
             strokeWidth = 2.2f,
             cap = StrokeCap.Round
         )
         drawLine(
-            color = Palette.teal.copy(alpha = 0.85f),
+            color = Palette.accent.copy(alpha = 0.85f),
             start = Offset(left, y - 12f),
             end = Offset(left, y + 12f),
             strokeWidth = 2.2f
         )
         drawLine(
-            color = Palette.teal.copy(alpha = 0.85f),
+            color = Palette.accent.copy(alpha = 0.85f),
             start = Offset(left + sheetW, y - 12f),
             end = Offset(left + sheetW, y + 12f),
             strokeWidth = 2.2f
@@ -345,7 +345,7 @@ fun SheetRow(
             }
         }
         if (value != null) {
-            Text(value, fontSize = 14.sp, color = Palette.teal)
+            Text(value, fontSize = 14.sp, color = Palette.accent)
         }
     }
 }
