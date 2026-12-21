@@ -1,0 +1,64 @@
+package com.hongqi.cadtouch
+
+import com.hongqi.cadtouch.model.CadDocument
+import com.hongqi.cadtouch.model.LineEntity
+import com.hongqi.cadtouch.model.Point2
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 「打开没内容」那次事故的回归测试。
+ *
+ * 现场：一张 20MB 施工图里主体集中在 (5.98M, 2.81M) 附近约 530k × 160k 的区域，
+ * 但有几十个实体贴在原点附近、还有文字跑到 x≈13.1M。
+ * 旧 fitToView 按全体并集缩放 → 整张图被压成一个点 → 用户看到"空白"。
+ */
+class RobustBoundsTest {
+
+    private fun line(x: Double, y: Double, len: Double = 1000.0) = LineEntity(
+        layer = "0",
+        start = Point2(x, y),
+        end = Point2(x + len, y + len)
+    )
+
+    @Test
+    fun outliersDoNotBlowUpBounds() {
+        val doc = CadDocument()
+        // 主体：200 条线，均匀铺在 500k × 150k 内
+        for (i in 0 until 200) {
+            val x = 5_900_000.0 + (i % 20) * 25_000.0
+            val y = 2_800_000.0 + (i / 20) * 14_000.0
+            doc.entities.add(line(x, y))
+        }
+        // 远端点：贴在原点附近
+        for (i in 0 until 20) doc.entities.add(line(-3000.0 + i * 200, -8000.0))
+        // 极远文字（用线模拟同等的远处实体）
+        doc.entities.add(line(13_000_000.0, 900_000.0))
+
+        val b = requireNotNull(doc.robustContentBounds())
+        // 结果必须贴近主体，而不是横跨 13M
+        assertTrue("宽度应回到主体量级，实际 ${b.width}", b.width < 1_200_000.0)
+        assertTrue("左边界不应被原点附近的散点拉走，实际 ${b.minX}", b.minX > 5_000_000.0)
+        assertTrue("中心应落在主体附近，实际 ${b.center.x}", b.center.x in 5_800_000.0..6_600_000.0)
+    }
+
+    @Test
+    fun normalDrawingKeepsFullExtent() {
+        // 普通图纸没有离群点，包围盒必须和全体并集一致（不能被裁掉边角）
+        val doc = CadDocument()
+        for (i in 0 until 50) doc.entities.add(line(i * 100.0, i * 60.0))
+
+        val robust = requireNotNull(doc.robustContentBounds())
+        val exact = requireNotNull(doc.contentBounds())
+        assertEquals(exact.minX, robust.minX, 1.0)
+        assertEquals(exact.minY, robust.minY, 1.0)
+        assertEquals(exact.maxX, robust.maxX, 1.0)
+        assertEquals(exact.maxY, robust.maxY, 1.0)
+    }
+
+    @Test
+    fun emptyDocumentReturnsNull() {
+        assertEquals(null, CadDocument().robustContentBounds())
+    }
+}

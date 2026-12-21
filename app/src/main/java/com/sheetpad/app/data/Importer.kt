@@ -82,6 +82,42 @@ class Importer(
     }
 
     /**
+     * 单个文件导入（给"用阅图打开 / 分享到阅图"用）：已在库里就复用，不重复存。
+     * 返回库里的条目；读不了返回 null。
+     */
+    suspend fun importOne(uri: Uri): LibraryFile? = withContext(Dispatchers.IO) {
+        val name = queryName(uri) ?: "未命名"
+        val temp = File(context.cacheDir, "import-${System.nanoTime()}.part")
+        try {
+            val sha = copyAndHash(uri, temp) ?: return@withContext null
+            store.list().firstOrNull { it.sha == sha }?.let {
+                temp.delete()
+                return@withContext it
+            }
+            val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT).ifBlank { "dat" }
+            val target = store.fileOf(sha, ext)
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            val item = LibraryFile(
+                sha = sha,
+                name = name,
+                ext = ext,
+                size = target.length(),
+                savedAt = System.currentTimeMillis()
+            )
+            store.add(item)
+            preprocess(sha, target, name, 0, 1) { _, _, _ -> }
+            item
+        } catch (e: Throwable) {
+            null
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    /**
      * 预处理：DWG / DXF 解析一次并存成二进制快照。
      * 解析在导入线程（IO）里跑，进度复用导入进度条；任何异常都吞掉，交给打开时兜底。
      */

@@ -71,6 +71,22 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 外部打开/分享进来：导入（按内容去重）后回调给界面直接打开 */
+    fun importAndOpen(uri: Uri, onReady: (LibraryFile) -> Unit) {
+        viewModelScope.launch {
+            progress = Progress(0, 1, "正在接收文件")
+            val item = importer.importOne(uri)
+            progress = null
+            if (item == null) {
+                message = "这个文件打不开，可能不是图纸或格式不受支持"
+                return@launch
+            }
+            files = withContext(Dispatchers.IO) { store.list() }
+            refreshCache()
+            onReady(item)
+        }
+    }
+
     fun toggleFavorite(file: LibraryFile) {
         val target = !file.favorite
         viewModelScope.launch {

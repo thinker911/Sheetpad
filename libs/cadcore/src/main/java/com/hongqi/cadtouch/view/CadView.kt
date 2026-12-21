@@ -303,7 +303,7 @@ class CadView @JvmOverloads constructor(
 
     fun fitToView() {
         val d = doc
-        var b = d?.contentBounds()
+        var b = d?.robustContentBounds()
         val pb = pdfWorldBounds()
         if (b == null) b = pb
         else if (pb != null) b = b.union(pb)

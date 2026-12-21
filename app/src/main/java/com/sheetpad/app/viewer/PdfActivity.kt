@@ -136,18 +136,21 @@ private fun PdfScreen(path: String, name: String, onBack: () -> Unit) {
         ),
         bottomBar = {
             if (total > 0) {
-                Row(
+                Box(
                     Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
-                        .background(Color(0xD10B1013))
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(bottom = 18.dp, top = 6.dp),
+                    contentAlignment = Alignment.BottomCenter
                 ) {
-                    PageButton("上一页", page > 0) { pageView?.prevPage() }
-                    Text("${page + 1} / $total", fontSize = 13.sp, color = Palette.text)
-                    PageButton("下一页", page < total - 1) { pageView?.nextPage() }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xE60B1013))
+                            .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("${page + 1} / $total", fontSize = 12.5.sp, color = Palette.text)
+                    }
                 }
             }
         }
@@ -196,15 +199,3 @@ private fun PdfScreen(path: String, name: String, onBack: () -> Unit) {
     }
 }
 
-@Composable
-private fun PageButton(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .border(BorderStroke(1.dp, if (enabled) Palette.line else Color.Transparent), RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-    ) {
-        Text(label, fontSize = 13.sp, color = if (enabled) Palette.text else Palette.sub)
-    }
-}

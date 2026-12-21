@@ -250,6 +250,56 @@ class CadDocument(
         return b
     }
 
+    /**
+     * 稳健包围盒：给"适应屏幕"用。
+     *
+     * 真实施工图里常有几处零散实体离主体很远（我们接手的一张 20MB 图，主体在
+     * x≈5.98M/y≈2.96M，却有几十个实体贴着原点、还有文字跑到 1310 万），
+     * 按全体并集自适应会把整张图压成一个点。做法：以实体中心中位数为原点，
+     * 取第 90 百分位离散半径 R，只保留 2R 以内的实体再求并集；
+     * 若筛掉太多（保留不足 60%），说明就是拼排的多图框，退回全体包围盒。
+     */
+    fun robustContentBounds(): Bounds? {
+        val all = ArrayList<Bounds>(entities.size)
+        for (e in entities) {
+            val b = Geo.boundsOf(e) ?: continue
+            all.add(b)
+        }
+        if (all.isEmpty()) return null
+        if (all.size <= 8) return all.reduce { a, b -> a.union(b) }
+
+        val cx = DoubleArray(all.size) { (all[it].minX + all[it].maxX) / 2.0 }
+        val cy = DoubleArray(all.size) { (all[it].minY + all[it].maxY) / 2.0 }
+        val mx = median(cx)
+        val my = median(cy)
+
+        val dist = DoubleArray(all.size) {
+            val dx = cx[it] - mx
+            val dy = cy[it] - my
+            kotlin.math.sqrt(dx * dx + dy * dy)
+        }
+        val r90 = median(dist)
+        if (r90 <= 0.0) return all.reduce { a, b -> a.union(b) }
+        val limit = r90 * 2.0
+
+        var acc: Bounds? = null
+        var kept = 0
+        for (i in all.indices) {
+            if (dist[i] > limit) continue
+            acc = acc?.union(all[i]) ?: all[i]
+            kept++
+        }
+        // 筛得太狠说明是多个图框并排，不能裁
+        if (acc == null || kept * 100 < all.size * 60) return all.reduce { a, b -> a.union(b) }
+        return acc
+    }
+
+    private fun median(values: DoubleArray): Double {
+        val copy = values.copyOf()
+        copy.sort()
+        return copy[copy.size / 2]
+    }
+
     /** 深拷贝：图元是不可变对象，浅拷贝 list 即可，代价很小 */
     fun deepCopy(): CadDocument {
         val d = CadDocument(LinkedHashMap(layers), ArrayList(entities), units, sourceName, sourceFormat)

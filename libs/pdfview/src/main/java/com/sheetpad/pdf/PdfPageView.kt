@@ -4,28 +4,34 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
+import android.util.LruCache
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.widget.OverScroller
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
- * PDF 画布：单页显示 + 自由缩放。
+ * PDF 画布：**连续纵向滚动**，不再一页一页翻。
  *
- * 清晰度策略（两层位图）：
- * - overview：整页概览，缩放过程中先撑住画面，不闪白；
- * - sharp：只渲染当前视口那一块，按屏幕 1:1 出图，静止 250ms 后替换上去。
+ * 文档坐标系里把所有页按顺序竖排（页间留缝），视图只有一个共享的 scale + 平移，
+ * 所以缩放是整份文档一起缩，滑动是自然连续地滑。
  *
- * 为什么这么做：系统 PdfRenderer 只能一页一页串行渲染，不能像 PDFium 那样预渲染多页。
- * 只看单页的场景下，这个限制可以忽略；放大后的清晰度靠"按视口重渲"补齐。
+ * 三条交互约定（用户定稿）：
+ * 1. **手势过程中不夹边界**：双指缩放时只按焦点换算 scale，不重新夹取，避免"缩一下被拉回"。
+ *    只在手指抬起那一刻 clamp 一次。
+ * 2. **缩放锚点是双指中点**（不是页面中心）。
+ * 3. 手势中先画已有位图（低清），手指停下 200ms 再按当前倍率补高清，位图按
+ *    「页号 + 宽度档」缓存，滑回来不重渲。
  */
 class PdfPageView @JvmOverloads constructor(
     context: Context,
@@ -41,66 +47,103 @@ class PdfPageView @JvmOverloads constructor(
     var listener: Listener? = null
 
     private var source: PdfSource? = null
-    private val sizes = HashMap<Int, RectF>()
+    private val pageSizes = HashMap<Int, RectF>()
+    private val pageRects = ArrayList<RectF>()
 
-    private var pageIndex = 0
-    private var scale = 1f          // 屏幕像素 / pt
+    private var docWidth = 0f
+    private var docHeight = 0f
+    private var scale = 1f
     private var tx = 0f
     private var ty = 0f
 
-    private var overview: Bitmap? = null
-    private var overviewPage = -1
-    private var sharp: Bitmap? = null
-    private var sharpSrc: RectF? = null
-    private var sharpPage = -1
+    private var scaling = false
+    private var lastPage = -1
 
-    private val executor = Executors.newSingleThreadExecutor()
-    private val generation = AtomicInteger(0)
+    private var executor = Executors.newSingleThreadExecutor()
+    private val jobs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val idleToken = AtomicInteger(0)
+    private val generation = AtomicInteger(0)
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private val bgPaint = Paint().apply { color = Color.parseColor("#1B1E23") }
+    private val bgPaint = Paint().apply { color = Color.parseColor("#11161A") }
+    private val paperPaint = Paint().apply { color = Color.WHITE }
+    private val edgePaint = Paint().apply {
+        color = Color.parseColor("#1FFFFFFF")
+        style = Paint.Style.STROKE
+        strokeWidth = 1f
+    }
+
+    /** 位图缓存：键 = "页号@宽度档"。尺寸是像素字节数，超了按 LRU 丢最旧的 */
+    private val cache = object : LruCache<String, Bitmap>(cacheSizeBytes()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+
+    private val scroller = OverScroller(context)
+
+    // ------------------------------------------------------------ 手势
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+            scaling = true
+            scroller.forceFinished(true)
+            return true
+        }
+
         override fun onScale(d: ScaleGestureDetector): Boolean {
             val factor = d.scaleFactor
             val next = (scale * factor).coerceIn(minScale(), maxScale())
             val real = next / scale
-            // 以手指焦点为中心缩放
+            if (abs(real - 1f) < 1e-5f) return true
+            // 焦点换算：让手指中点下的那一点原地不动
             tx = d.focusX - (d.focusX - tx) * real
             ty = d.focusY - (d.focusY - ty) * real
             scale = next
-            clamp()
-            listener?.onScaleChanged(scale)
             invalidate()
-            scheduleSharp()
+            listener?.onScaleChanged(scale)
             return true
         }
-    })
 
-    private var lastX = 0f
-    private var lastY = 0f
-    private var dragging = false
+        override fun onScaleEnd(d: ScaleGestureDetector) {
+            scaling = false
+            // 手指抬起才收敛边界，过程中的中间态一律不动它
+            clamp()
+            invalidate()
+            scheduleSharp()
+        }
+    })
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (scaleDetector.isInProgress) return false
+            if (scaling) return false
+            scroller.forceFinished(true)
             tx -= dx
             ty -= dy
             clamp()
             invalidate()
-            scheduleSharp()
+            return true
+        }
+
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            if (scaling) return false
+            val b = scrollBounds()
+            scroller.fling(
+                tx.roundToInt(), ty.roundToInt(),
+                -vx.roundToInt(), -vy.roundToInt(),
+                b[0].roundToInt(), b[1].roundToInt(),
+                b[2].roundToInt(), b[3].roundToInt()
+            )
+            postInvalidateOnAnimation()
             return true
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            val target = if (scale > fitScale() * 1.8f) fitScale() else fitScale() * 3f
+            val target = if (scale > fitWidth() * 1.6f) fitWidth() else fitWidth() * 2.5f
             val real = target / scale
             tx = e.x - (e.x - tx) * real
             ty = e.y - (e.y - ty) * real
-            scale = target
+            scale = target.coerceIn(minScale(), maxScale())
             clamp()
             invalidate()
             scheduleSharp()
@@ -109,50 +152,91 @@ class PdfPageView @JvmOverloads constructor(
         }
     })
 
-    // ---------------------------------------------------------------- 对外
+    // ------------------------------------------------------------ 对外 API
 
     fun setSource(src: PdfSource?, startPage: Int = 0) {
         source?.close()
+        executor.shutdownNow()
+        newExecutor()
         source = src
-        sizes.clear()
-        overview?.recycle(); overview = null
-        sharp?.recycle(); sharp = null
-        overviewPage = -1
-        sharpPage = -1
-        pageIndex = startPage.coerceIn(0, (src?.pageCount ?: 1) - 1)
-        if (src != null) {
-            fitPage()
-            requestOverview()
-            listener?.onPageChanged(pageIndex, src.pageCount)
+        pageSizes.clear()
+        pageRects.clear()
+        cache.evictAll()
+        scale = 1f
+        tx = 0f
+        ty = 0f
+        lastPage = -1
+
+        if (src == null) {
+            invalidate()
+            return
         }
-        invalidate()
+
+        // 先用第 0 页的尺寸占位，真实尺寸在后台补齐后再重排（100 页的 PDF 一页页问尺寸会卡首屏）
+        val placeholder = runCatching { src.pageSize(0) }.getOrElse { RectF(0f, 0f, 595f, 842f) }
+        buildLayout(placeholder)
+        fitToScreen()
+        goToPage(startPage)
+
+        val token = generation.incrementAndGet()
+        val count = src.pageCount
+        executor.execute {
+            val loaded = HashMap<Int, RectF>(count)
+            for (i in 0 until count) {
+                loaded[i] = runCatching { src.pageSize(i) }.getOrElse { placeholder }
+            }
+            post {
+                if (token != generation.get()) return@post
+                pageSizes.clear()
+                pageSizes.putAll(loaded)
+                val anchor = currentPage()
+                buildLayout(null)
+                fitToScreen()
+                goToPage(anchor)
+                invalidate()
+            }
+        }
+
+        listener?.onPageChanged(startPage, count)
     }
 
-    fun currentPage(): Int = pageIndex
+    fun currentPage(): Int {
+        if (pageRects.isEmpty()) return 0
+        val topDoc = -ty / scale
+        var best = 0
+        for (i in pageRects.indices) {
+            if (pageRects[i].top <= topDoc + 1f) best = i else break
+        }
+        return best
+    }
 
     fun pageCount(): Int = source?.pageCount ?: 0
 
     fun goToPage(index: Int) {
-        val src = source ?: return
-        val i = index.coerceIn(0, src.pageCount - 1)
-        if (i == pageIndex) return
-        pageIndex = i
-        sharp?.recycle(); sharp = null
-        sharpPage = -1
-        fitPage()
-        requestOverview()
-        listener?.onPageChanged(pageIndex, src.pageCount)
+        val count = pageRects.size
+        if (count == 0) return
+        val i = index.coerceIn(0, count - 1)
+        ty = -pageRects[i].top * scale + 8f
+        tx = (width - docWidth * scale) / 2f
+        clamp()
         invalidate()
+        notifyPage()
+        scheduleSharp()
     }
 
-    fun nextPage() = goToPage(pageIndex + 1)
+    fun nextPage() = goToPage(currentPage() + 1)
 
-    fun prevPage() = goToPage(pageIndex - 1)
+    fun prevPage() = goToPage(currentPage() - 1)
 
     fun fitToScreen() {
-        fitPage()
+        val keep = currentPage()
+        scale = fitWidth()
+        tx = (width - docWidth * scale) / 2f
+        ty = -if (pageRects.isNotEmpty()) pageRects[keep].top * scale else 0f
+        clamp()
         invalidate()
         scheduleSharp()
+        listener?.onScaleChanged(scale)
     }
 
     fun zoomBy(factor: Float) {
@@ -173,190 +257,222 @@ class PdfPageView @JvmOverloads constructor(
         executor.shutdownNow()
         source?.close()
         source = null
-        overview?.recycle(); overview = null
-        sharp?.recycle(); sharp = null
+        cache.evictAll()
     }
 
-    // ---------------------------------------------------------------- 几何
+    // ------------------------------------------------------------ 几何
 
-    private fun pageSize(index: Int = pageIndex): RectF {
-        val src = source ?: return RectF(0f, 0f, 595f, 842f)
-        sizes[index]?.let { return it }
-        val s = src.pageSize(index)
-        sizes[index] = s
-        return s
+    private fun buildLayout(fallback: RectF?) {
+        pageRects.clear()
+        val count = source?.pageCount ?: 0
+        if (count == 0) {
+            docWidth = 0f
+            docHeight = 0f
+            return
+        }
+        val gap = 16f
+        var maxW = 0f
+        for (i in 0 until count) {
+            val s = pageSizes[i] ?: fallback ?: RectF(0f, 0f, 595f, 842f)
+            if (!pageSizes.containsKey(i)) pageSizes[i] = s
+            maxW = max(maxW, s.width())
+        }
+        docWidth = maxW
+        var y = 0f
+        for (i in 0 until count) {
+            val s = pageSizes[i] ?: fallback ?: RectF(0f, 0f, 595f, 842f)
+            val left = (maxW - s.width()) / 2f
+            pageRects.add(RectF(left, y, left + s.width(), y + s.height()))
+            y += s.height() + gap
+        }
+        docHeight = if (pageRects.isEmpty()) 0f else pageRects.last().bottom
     }
 
-    private fun fitScale(): Float {
-        val p = pageSize()
-        if (width == 0 || height == 0) return 1f
-        val s = min(width / p.width(), height / p.height())
-        return if (s.isNaN() || s <= 0f) 1f else s * 0.98f
+    /** 整页宽度铺满屏幕 */
+    private fun fitWidth(): Float {
+        if (width == 0 || docWidth <= 0f) return 1f
+        val s = width * 0.98f / docWidth
+        return if (s.isNaN() || s <= 0f) 1f else s
     }
 
-    private fun minScale() = fitScale() * 0.6f
+    private fun minScale() = (fitWidth() * 0.6f).coerceAtLeast(0.01f)
 
-    private fun maxScale() = fitScale() * 20f
+    private fun maxScale() = (fitWidth() * 8f).coerceAtLeast(fitWidth() * 2f)
 
-    private fun fitPage() {
-        scale = fitScale()
-        val p = pageSize()
-        tx = (width - p.width() * scale) / 2f
-        ty = (height - p.height() * scale) / 2f
+    private fun scrollBounds(): FloatArray {
+        val contentW = docWidth * scale
+        val contentH = docHeight * scale
+        val minX = if (contentW > width) width - contentW else (width - contentW) / 2f
+        val maxX = if (contentW > width) 0f else (width - contentW) / 2f
+        val minY = if (contentH > height) height - contentH else (height - contentH) / 2f
+        val maxY = if (contentH > height) 0f else (height - contentH) / 2f
+        return floatArrayOf(minX, maxX, minY, maxY)
     }
 
     private fun clamp() {
-        val p = pageSize()
-        val w = p.width() * scale
-        val h = p.height() * scale
-        // 至少留 25% 在屏幕内，别把图纸拖丢
-        tx = tx.coerceIn(-w * 0.75f, width - w * 0.25f)
-        ty = ty.coerceIn(-h * 0.75f, height - h * 0.25f)
+        val b = scrollBounds()
+        tx = tx.coerceIn(b[0], b[1])
+        ty = ty.coerceIn(b[2], b[3])
+        notifyPage()
     }
 
-    private fun pageToScreen(): Matrix {
-        val p = pageSize()
-        return Matrix().apply {
-            setScale(scale, scale)
-            postTranslate(tx - p.left * scale, ty - p.top * scale)
+    private fun notifyPage() {
+        val p = currentPage()
+        val count = pageCount()
+        if (p != lastPage && count > 0) {
+            lastPage = p
+            listener?.onPageChanged(p, count)
         }
     }
 
-    private fun visiblePageRect(): RectF {
-        val p = pageSize()
-        val left = ((0f - tx) / scale + p.left).coerceIn(p.left, p.right)
-        val top = ((0f - ty) / scale + p.top).coerceIn(p.top, p.bottom)
-        val right = ((width - tx) / scale + p.left).coerceIn(p.left, p.right)
-        val bottom = ((height - ty) / scale + p.top).coerceIn(p.top, p.bottom)
-        return RectF(left, top, max(left + 1f, right), max(top + 1f, bottom))
+    override fun computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            tx = scroller.currX.toFloat()
+            ty = scroller.currY.toFloat()
+            invalidate()
+            postInvalidateOnAnimation()
+        }
     }
 
-    // ---------------------------------------------------------------- 渲染
+    // ------------------------------------------------------------ 渲染
+
+    private fun newExecutor() {
+        // setSource 会先 shutdown 旧的；这里换一条新线程，否则二次打开一张 PDF 永远不出图
+        jobs.clear()
+        executor = Executors.newSingleThreadExecutor()
+    }
+
+    private fun cacheSizeBytes(): Int {
+        val max = Runtime.getRuntime().maxMemory()
+        return min(56L * 1024 * 1024, max / 6).toInt().coerceAtLeast(8 * 1024 * 1024)
+    }
+
+    /** 宽度档：只按这几档出图，缩放时不会一路狂渲 */
+    private fun bucketFor(wantPx: Int): Int = when {
+        wantPx <= 360 -> 360
+        wantPx <= 540 -> 540
+        wantPx <= 800 -> 800
+        wantPx <= 1200 -> 1200
+        else -> 1600
+    }
+
+    private fun visiblePages(): List<Int> {
+        if (pageRects.isEmpty()) return emptyList()
+        val topDoc = -ty / scale
+        val bottomDoc = (height - ty) / scale
+        val out = ArrayList<Int>(3)
+        for (i in pageRects.indices) {
+            val r = pageRects[i]
+            if (r.bottom < topDoc) continue
+            if (r.top > bottomDoc) break
+            out.add(i)
+        }
+        return out
+    }
+
+    private fun request(page: Int, bucket: Int) {
+        val src = source ?: return
+        val key = "$page@$bucket"
+        if (cache.get(key) != null) return
+        if (!jobs.add(key)) return
+        val rect = pageRects.getOrNull(page) ?: run { jobs.remove(key); return }
+        val w = bucket
+        val h = (bucket * rect.height() / rect.width()).roundToInt().coerceAtLeast(1)
+        executor.execute {
+            val bmp = try {
+                val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                b.eraseColor(Color.WHITE)
+                src.render(page, b, rect)
+                b
+            } catch (e: Throwable) {
+                jobs.remove(key)
+                post { listener?.onRenderError(e.message ?: "渲染失败") }
+                return@execute
+            }
+            jobs.remove(key)
+            post {
+                cache.put(key, bmp)
+                invalidate()
+            }
+        }
+    }
+
+    private fun requestVisible() {
+        for (p in visiblePages()) request(p, 360)
+    }
+
+    /** 手指停下 200ms 后，给可见页补当前倍率的高清位图 */
+    private fun scheduleSharp() {
+        val token = idleToken.incrementAndGet()
+        postDelayed({
+            if (token != idleToken.get()) return@postDelayed
+            val want = (docWidth * scale).roundToInt().coerceAtMost(1600)
+            for (p in visiblePages()) request(p, bucketFor(want))
+        }, 200)
+    }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (source != null && (oldw == 0 || oldh == 0)) {
-            fitPage()
-            requestOverview()
-        }
-    }
-
-    private fun requestOverview() {
-        val src = source ?: return
-        val index = pageIndex
-        val p = pageSize(index)
-        val cap = 1600f
-        val s = min(cap / p.width(), cap / p.height()).coerceAtMost(2f)
-        if (s <= 0f) return
-        val w = (p.width() * s).toInt().coerceAtLeast(1)
-        val h = (p.height() * s).toInt().coerceAtLeast(1)
-        val token = generation.incrementAndGet()
-        executor.execute {
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            try {
-                src.render(index, bmp, p)
-            } catch (e: Exception) {
-                bmp.recycle()
-                post { listener?.onRenderError(e.message ?: "渲染失败") }
-                return@execute
-            }
-            post {
-                if (token != generation.get()) { bmp.recycle(); return@post }
-                overview?.recycle()
-                overview = bmp
-                overviewPage = index
-                invalidate()
-                requestSharp()
-            }
-        }
-    }
-
-    /** 静止 250ms 后按当前视口渲染高清块 */
-    private fun scheduleSharp() {
-        val token = idleToken.incrementAndGet()
-        postDelayed({
-            if (token == idleToken.get()) requestSharp()
-        }, 250)
-    }
-
-    private fun requestSharp() {
-        val src = source ?: return
-        if (width == 0 || height == 0) return
-        val index = pageIndex
-        val srcRect = visiblePageRect()
-        val w = width.coerceAtMost(2048)
-        val h = (w * srcRect.height() / srcRect.width()).toInt().coerceIn(1, 2048)
-        if (w <= 0 || h <= 0) return
-        val token = generation.incrementAndGet()
-        executor.execute {
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            try {
-                src.render(index, bmp, srcRect)
-            } catch (e: Exception) {
-                bmp.recycle()
-                return@execute
-            }
-            post {
-                if (token != generation.get() || index != pageIndex) { bmp.recycle(); return@post }
-                sharp?.recycle()
-                sharp = bmp
-                sharpSrc = RectF(srcRect)
-                sharpPage = index
-                invalidate()
-            }
+            fitToScreen()
+            requestVisible()
         }
     }
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-        val p = pageSize()
 
-        overview?.let { bmp ->
-            if (overviewPage == pageIndex) {
-                val m = Matrix(pageToScreen())
-                val scaleX = (p.width() * scale) / bmp.width
-                val scaleY = (p.height() * scale) / bmp.height
-                m.preScale(scaleX, scaleY)
-                canvas.drawBitmap(bmp, m, paint)
+        val want = (docWidth * scale).roundToInt().coerceAtMost(1600)
+        val ideal = bucketFor(want)
+
+        for (i in visiblePages()) {
+            val r = pageRects[i]
+            val dst = RectF(
+                tx + r.left * scale,
+                ty + r.top * scale,
+                tx + r.right * scale,
+                ty + r.bottom * scale
+            )
+            // 先铺白纸，保证位图没到位时也不会是黑洞
+            canvas.drawRect(dst, paperPaint)
+
+            var drawn: Bitmap? = null
+            // 从最接近当前倍率的档往下找，找到哪档画哪档
+            for (b in intArrayOf(ideal, 1200, 800, 540, 360)) {
+                val key = "$i@$b"
+                val bmp = cache.get(key)
+                if (bmp != null && !bmp.isRecycled) {
+                    drawn = bmp
+                    break
+                }
             }
+            if (drawn != null) {
+                canvas.drawBitmap(drawn, null, dst, paint)
+            } else {
+                request(i, 360)
+            }
+            canvas.drawRect(dst, edgePaint)
         }
 
-        sharp?.let { bmp ->
-            val sr = sharpSrc
-            if (sr != null && sharpPage == pageIndex && scale > fitScale() * 1.2f) {
-                val dst = RectF(
-                    tx + (sr.left - p.left) * scale,
-                    ty + (sr.top - p.top) * scale,
-                    tx + (sr.right - p.left) * scale,
-                    ty + (sr.bottom - p.top) * scale
-                )
-                canvas.drawBitmap(bmp, null, dst, paint)
-            }
-        }
+        // 滚动时随时把预览位图排进队列，别等停下来才出图
+        if (!scaling) requestVisible()
     }
 
-    // ---------------------------------------------------------------- 触摸
+    // ------------------------------------------------------------ 触摸
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         parent?.requestDisallowInterceptTouchEvent(true)
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                lastX = event.x; lastY = event.y; dragging = true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (!scaleDetector.isInProgress && event.pointerCount == 1) {
-                    val dx = event.x - lastX
-                    val dy = event.y - lastY
-                    tx += dx; ty += dy
-                    lastX = event.x; lastY = event.y
+            MotionEvent.ACTION_DOWN -> scroller.forceFinished(true)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!scaling) {
                     clamp()
                     invalidate()
                     scheduleSharp()
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
         }
         return true
     }
