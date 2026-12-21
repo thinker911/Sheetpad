@@ -79,6 +79,13 @@ public class PdfViewerActivity extends AppCompatActivity {
      * 阅读一律全屏：状态栏与导航栏默认收起，从屏幕边缘上滑可临时唤出。
      * 顶栏两个浮钮按刘海/状态栏实际高度让位，避免像先前那样压在通知栏上。
      */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // 部分 ROM 从后台回来或弹过系统弹窗后会把系统栏还回来，这里再压一次。
+        if (hasFocus) enterImmersiveMode();
+    }
+
     private void enterImmersiveMode() {
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         androidx.core.view.WindowInsetsControllerCompat controller =
@@ -281,8 +288,8 @@ public class PdfViewerActivity extends AppCompatActivity {
         appliedSearchCacheGeneration = SearchPreferences.getCacheClearGeneration(this);
         // 🌟 初始化轻量级进度存储
         progressPrefs = getSharedPreferences("pdf_reading_progress", MODE_PRIVATE);
-        readingControlsFeatureEnabled =
-                ReadingPreferences.isExperimentalReadingControlsEnabled(this);
+        // v1.0.10：PDF 页只保留顶栏，底部实验性翻页面板不再出现。
+        readingControlsFeatureEnabled = false;
 
         initViews();
         setupListeners();
@@ -494,15 +501,15 @@ public class PdfViewerActivity extends AppCompatActivity {
 
         tvStyleBold.setOnClickListener(v -> {
             isTextBold = !isTextBold;
-            tvStyleBold.setTextColor(isTextBold ? android.graphics.Color.parseColor("#4CAF50") : android.graphics.Color.parseColor("#999999"));
+            tvStyleBold.setTextColor(isTextBold ? android.graphics.Color.parseColor("#7FD3F5") : android.graphics.Color.parseColor("#7C8A92"));
         });
         tvStyleItalic.setOnClickListener(v -> {
             isTextItalic = !isTextItalic;
-            tvStyleItalic.setTextColor(isTextItalic ? android.graphics.Color.parseColor("#4CAF50") : android.graphics.Color.parseColor("#999999"));
+            tvStyleItalic.setTextColor(isTextItalic ? android.graphics.Color.parseColor("#7FD3F5") : android.graphics.Color.parseColor("#7C8A92"));
         });
         tvStyleUnderline.setOnClickListener(v -> {
             isTextUnderline = !isTextUnderline;
-            tvStyleUnderline.setTextColor(isTextUnderline ? android.graphics.Color.parseColor("#4CAF50") : android.graphics.Color.parseColor("#999999"));
+            tvStyleUnderline.setTextColor(isTextUnderline ? android.graphics.Color.parseColor("#7FD3F5") : android.graphics.Color.parseColor("#7C8A92"));
         });
 
         seekDoodleSize.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1048,7 +1055,7 @@ public class PdfViewerActivity extends AppCompatActivity {
 
     private void showSearchStatus(String message, boolean isError) {
         tvSearchStatus.setText(message == null ? "" : message);
-        tvSearchStatus.setTextColor(isError ? 0xFFB71C1C : 0xFF8A5A00);
+        tvSearchStatus.setTextColor(isError ? 0xFFFF8A8A : 0xFFC6A67C);
         tvSearchStatus.setVisibility(View.VISIBLE);
     }
 
@@ -1307,14 +1314,14 @@ public class PdfViewerActivity extends AppCompatActivity {
     }
 
     private void activateDoodleTool(TextView activeText, String toolName) {
-        tvPenTool.setTextColor(android.graphics.Color.parseColor("#333333"));
+        tvPenTool.setTextColor(android.graphics.Color.parseColor("#E9EFF2"));
         tvPenTool.setTypeface(null, android.graphics.Typeface.NORMAL);
-        tvArrowTool.setTextColor(android.graphics.Color.parseColor("#333333"));
+        tvArrowTool.setTextColor(android.graphics.Color.parseColor("#E9EFF2"));
         tvArrowTool.setTypeface(null, android.graphics.Typeface.NORMAL);
-        tvShapeTool.setTextColor(android.graphics.Color.parseColor("#333333"));
+        tvShapeTool.setTextColor(android.graphics.Color.parseColor("#E9EFF2"));
         tvShapeTool.setTypeface(null, android.graphics.Typeface.NORMAL);
 
-        activeText.setTextColor(android.graphics.Color.parseColor("#4CAF50"));
+        activeText.setTextColor(android.graphics.Color.parseColor("#7FD3F5"));
         activeText.setTypeface(null, android.graphics.Typeface.BOLD);
 
         currentActiveTool = toolName;
@@ -1345,10 +1352,15 @@ public class PdfViewerActivity extends AppCompatActivity {
                 boolean isSelected = (color == currentDrawColor);
 
                 GradientDrawable gd = new GradientDrawable();
+                gd.setShape(GradientDrawable.OVAL);
                 gd.setColor(color);
                 if (isSelected) {
-                    int strokeColor = (color == 0xFFFFFFFF) ? 0xFF000000 : 0xFFFFFFFF;
-                    gd.setStroke(6, strokeColor);
+                    // 选中不填实心，只加一圈天青，深色底上不抢内容
+                    gd.setStroke(5, 0xFF1FA8E4);
+                } else if (color == 0xFF000000 || color == 0xFF999999
+                        || color == 0xFF9C27B0 || color == 0xFF2196F3
+                        || color == 0xFF4CAF50) {
+                    gd.setStroke(2, 0x33FFFFFF);
                 } else {
                     gd.setStroke(0, 0x00000000);
                 }
@@ -1698,7 +1710,7 @@ public class PdfViewerActivity extends AppCompatActivity {
                         return;
                     }
                     readingControlsReady = true;
-                    setReadingControlsEnabled(true);
+                    setReadingControlsEnabled(false);
                     updateReadingControlStyles();
 
                     boolean encrypted = (pdfSecurityInfo != null && pdfSecurityInfo.encrypted)
@@ -1748,11 +1760,11 @@ public class PdfViewerActivity extends AppCompatActivity {
         savedHorizontalReadingMode = false;
         documentTypeKnown = false;
         pendingRestorePositionOffset = -1f;
-        readingControlsFeatureEnabled =
-                ReadingPreferences.isExperimentalReadingControlsEnabled(this);
+        // v1.0.10：实验性翻页面板在 PDF 页一律关闭，横向阅读模式一并停用。
+        readingControlsFeatureEnabled = false;
         isMenuVisible = true;
-        readingControlsShown = readingControlsFeatureEnabled;
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        readingControlsShown = false;
+        enterImmersiveMode();
         if (topMenuLayout != null) {
             topMenuLayout.animate().cancel();
             topMenuLayout.setTranslationY(0f);
@@ -1874,6 +1886,7 @@ public class PdfViewerActivity extends AppCompatActivity {
     }
 
     private void setReadingControlsEnabled(boolean enabled) {
+        enabled = false; // v1.0.10：PDF 页不启用实验性翻页面板
         readingControlsReady = enabled;
         if (btnReadVertical != null) btnReadVertical.setEnabled(enabled);
         if (btnReadHorizontal != null) btnReadHorizontal.setEnabled(enabled);
@@ -2317,16 +2330,20 @@ public class PdfViewerActivity extends AppCompatActivity {
     private void switchEditState(EditState newState) {
         currentEditState = newState;
 
-        ivToolDrag.setColorFilter(android.graphics.Color.parseColor("#999999"));
-        ivToolDoodle.setColorFilter(android.graphics.Color.parseColor("#999999"));
-        ivToolText.setColorFilter(android.graphics.Color.parseColor("#999999"));
+        ivToolDrag.setSelected(false);
+        ivToolDoodle.setSelected(false);
+        ivToolText.setSelected(false);
+        ivToolDrag.setColorFilter(android.graphics.Color.parseColor("#7C8A92"));
+        ivToolDoodle.setColorFilter(android.graphics.Color.parseColor("#7C8A92"));
+        ivToolText.setColorFilter(android.graphics.Color.parseColor("#7C8A92"));
 
         llDoodleProperties.setVisibility(View.GONE);
         llTextProperties.setVisibility(View.GONE);
 
         switch (newState) {
             case DRAG:
-                ivToolDrag.setColorFilter(android.graphics.Color.parseColor("#4CAF50"));
+                ivToolDrag.setSelected(true);
+                ivToolDrag.setColorFilter(android.graphics.Color.parseColor("#7FD3F5"));
                 pdfView.setSwipeEnabled(true);
                 if(pdfOverlay != null) {
                     pdfOverlay.setMode(PdfOverlayView.Mode.DRAG);
@@ -2335,7 +2352,8 @@ public class PdfViewerActivity extends AppCompatActivity {
                 }
                 break;
             case DOODLE:
-                ivToolDoodle.setColorFilter(android.graphics.Color.parseColor("#4CAF50"));
+                ivToolDoodle.setSelected(true);
+                ivToolDoodle.setColorFilter(android.graphics.Color.parseColor("#7FD3F5"));
                 llDoodleProperties.setVisibility(View.VISIBLE);
                 pdfView.setSwipeEnabled(false);
                 if(pdfOverlay != null) {
@@ -2346,7 +2364,8 @@ public class PdfViewerActivity extends AppCompatActivity {
                 }
                 break;
             case TEXT:
-                ivToolText.setColorFilter(android.graphics.Color.parseColor("#4CAF50"));
+                ivToolText.setSelected(true);
+                ivToolText.setColorFilter(android.graphics.Color.parseColor("#7FD3F5"));
                 llTextProperties.setVisibility(View.VISIBLE);
                 pdfView.setSwipeEnabled(false);
                 if(pdfOverlay != null) {
@@ -2743,7 +2762,6 @@ public class PdfViewerActivity extends AppCompatActivity {
             }
         }
 
-        toggleMenuVisibility();
         return true;
     }
 
@@ -2785,19 +2803,13 @@ public class PdfViewerActivity extends AppCompatActivity {
     }
 
     private void toggleMenuVisibility() {
-        if (isEditMode || isSearchMode) return;
-        if (isMenuVisible) {
-            hideReaderChrome();
-        } else {
-            showReaderChrome();
-        }
+        // v1.0.10：去掉单击切换——点文档只翻页/缩放，顶栏始终在。
     }
 
     private void showReaderChrome() {
         if (isEditMode || isSearchMode) return;
         isMenuVisible = true;
-        readingControlsShown = readingControlsFeatureEnabled;
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        readingControlsShown = false;
 
         topMenuLayout.animate().cancel();
         topMenuLayout.setVisibility(View.VISIBLE);
@@ -2826,32 +2838,12 @@ public class PdfViewerActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * v1.0.10：阅读页只保留"顶栏常显 + 沉浸全屏"这一种形态，不再隐 chrome。
+     * 方法保留为空实现，避免残留调用方把顶栏藏掉。
+     */
     private void hideReaderChrome() {
-        isMenuVisible = false;
-        readingControlsShown = false;
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        );
-
-        topMenuLayout.animate().cancel();
-        topMenuLayout.animate().translationY(-topMenuLayout.getHeight()).setDuration(220)
-                .withEndAction(() -> topMenuLayout.setVisibility(View.GONE)).start();
-
-        if (readingControlBar != null && readingControlBar.getVisibility() == View.VISIBLE) {
-            readingControlBar.animate().cancel();
-            readingControlBar.animate()
-                    .alpha(0f)
-                    .translationY(dp(96))
-                    .setDuration(200)
-                    .withEndAction(() -> {
-                        readingControlBar.setVisibility(View.GONE);
-                        readingControlBar.setTranslationY(0f);
-                    })
-                    .start();
-        }
-        updateNextVolumeButtonOffset(true);
+        showReaderChrome();
     }
 
     private void showMainMenu(View anchor) {

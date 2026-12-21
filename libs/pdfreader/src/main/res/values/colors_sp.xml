@@ -1,6 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 阅图深色底：与 App 的 Palette 一致，阅读页不再用上游的浅灰 + 蓝顶栏 -->
+    <!--
+        阅图深色底：与 App 的 Palette 对齐。
+        v1.0.10 起阅读页的搜索面板 / 批注面板 / 二级属性框统一走这套命名，
+        布局、drawable、Java 里都不再写死色值，换主题只改这一个文件。
+    -->
     <color name="sp_bg">#0E1418</color>
     <color name="sp_text">#E9EFF2</color>
+
+    <!-- 面板：与页面同色，靠 1px 描边和白 3% 的字段底分层（B 版） -->
+    <color name="sp_panel">#0F1618</color>
+    <color name="sp_stroke">#1AFFFFFF</color>
+    <color name="sp_field">#08FFFFFF</color>
+    <color name="sp_line">#1AFFFFFF</color>
+
+    <!-- 文字层级 -->
+    <color name="sp_text_dim">#8A99A1</color>
+    <color name="sp_icon_dim">#7C8A92</color>
+
+    <!-- 主题色（取图标蓝） -->
+    <color name="sp_accent">#1FA8E4</color>
+    <color name="sp_accent_text">#7FD3F5</color>
+    <color name="sp_accent_soft">#1F1FA8E4</color>
+    <color name="sp_accent_line">#731FA8E4</color>
+    <color name="sp_on_accent">#03202C</color>
+
+    <!-- 提示条：左侧竖线着色，不铺满底色 -->
+    <color name="sp_warn">#E7B36A</color>
+    <color name="sp_warn_bg">#1AE7B36A</color>
+    <color name="sp_warn_text">#C6A67C</color>
+    <color name="sp_danger">#FF5D5D</color>
+    <color name="sp_danger_text">#FF8A8A</color>
 </resources>

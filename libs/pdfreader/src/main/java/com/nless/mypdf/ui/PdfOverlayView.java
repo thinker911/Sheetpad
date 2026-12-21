@@ -123,7 +123,7 @@ public class PdfOverlayView extends View {
         textSelectionPaint.setColor(0x6633A1FD);
         textSelectionPaint.setStyle(Paint.Style.FILL);
 
-        textSelectionHandlePaint.setColor(0xFF1976D2);
+        textSelectionHandlePaint.setColor(0xFF1FA8E4);
         textSelectionHandlePaint.setStyle(Paint.Style.FILL);
 
         textSelectionHandleStrokePaint.setColor(0xFFFFFFFF);

@@ -48,6 +48,15 @@ object FileKinds {
     val FILTERS = listOf("全部", "CAD", "PDF", "ZIP")
 }
 
+/**
+ * 导入面板的每一条只带一个具体 MIME：小米 / HyperOS 的 SAF 选择器只认 intent.type，
+ * 不认 EXTRA_MIME_TYPES，多 MIME 时它把全部文件列出来（v1.0.09 现场就是这个现象）。
+ * 所以定向入口一律单 MIME —— PDF Craft 用的就是这一招。
+ */
+
+/** 兜底入口的说明文案 */
+const val PICK_ALL_HINT = "选不到图纸时用"
+
 val FileKind.label: String
     get() = when (this) {
         FileKind.CAD -> "CAD"

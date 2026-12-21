@@ -102,13 +102,15 @@
             android:id="@+id/divider_line"
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:background="#E0E0E0" />
+            android:background="@color/sp_line" />
 
         <LinearLayout
             android:id="@+id/ll_edit_tools_row"
             android:layout_width="match_parent"
             android:layout_height="48dp"
-            android:background="#B0EBFA"
+            android:paddingStart="5dp"
+            android:paddingEnd="5dp"
+            android:background="@android:color/transparent"
             android:gravity="center"
             android:orientation="horizontal">
 
@@ -116,7 +118,10 @@
                 android:id="@+id/iv_tool_drag"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="5dp"
+                android:layout_marginEnd="5dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_tool_cell"
                 android:contentDescription="拖动 PDF"
                 android:padding="12dp"
                 android:src="@drawable/ic_hand" />
@@ -125,7 +130,10 @@
                 android:id="@+id/iv_tool_doodle"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="5dp"
+                android:layout_marginEnd="5dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_tool_cell"
                 android:contentDescription="涂鸦和图形"
                 android:padding="12dp"
                 android:src="@drawable/ic_doodle" />
@@ -134,7 +142,10 @@
                 android:id="@+id/iv_tool_text"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="5dp"
+                android:layout_marginEnd="5dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_tool_cell"
                 android:contentDescription="文字批注"
                 android:padding="12dp"
                 android:src="@drawable/ic_text" />
@@ -144,7 +155,7 @@
             android:id="@+id/tv_annotation_page_warning"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#FFF8E1"
+            android:background="@color/sp_warn_bg"
             android:gravity="center_vertical"
             android:minHeight="34dp"
             android:paddingStart="12dp"
@@ -152,7 +163,7 @@
             android:paddingEnd="12dp"
             android:paddingBottom="6dp"
             android:text="提示：每条批注只能位于一个 PDF 页面内，线条、箭头和文字不能跨页。"
-            android:textColor="#8A5A00"
+            android:textColor="@color/sp_warn"
             android:textSize="12sp" />
 
         <!-- 涂鸦二级菜单：独立占位框，不覆盖 PDF。 -->
@@ -195,7 +206,7 @@
                             android:layout_width="18dp"
                             android:layout_height="18dp"
                             android:src="@android:drawable/arrow_down_float"
-                            app:tint="#666666" />
+                            app:tint="@color/sp_icon_dim" />
 
                         <TextView
                             android:id="@+id/tv_pen_tool"
@@ -203,7 +214,7 @@
                             android:layout_height="wrap_content"
                             android:padding="2dp"
                             android:text="铅笔"
-                            android:textColor="#4CAF50"
+                            android:textColor="@color/sp_accent_text"
                             android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -220,7 +231,7 @@
                             android:layout_width="18dp"
                             android:layout_height="18dp"
                             android:src="@android:drawable/arrow_down_float"
-                            app:tint="#666666" />
+                            app:tint="@color/sp_icon_dim" />
 
                         <TextView
                             android:id="@+id/tv_arrow_tool"
@@ -228,7 +239,7 @@
                             android:layout_height="wrap_content"
                             android:padding="2dp"
                             android:text="单向箭头"
-                            android:textColor="#333333"
+                            android:textColor="@color/sp_text"
                             android:textSize="12sp" />
                     </LinearLayout>
 
@@ -244,7 +255,7 @@
                             android:layout_width="18dp"
                             android:layout_height="18dp"
                             android:src="@android:drawable/arrow_down_float"
-                            app:tint="#666666" />
+                            app:tint="@color/sp_icon_dim" />
 
                         <TextView
                             android:id="@+id/tv_shape_tool"
@@ -252,7 +263,7 @@
                             android:layout_height="wrap_content"
                             android:padding="2dp"
                             android:text="矩形框"
-                            android:textColor="#333333"
+                            android:textColor="@color/sp_text"
                             android:textSize="12sp" />
                     </LinearLayout>
                 </LinearLayout>
@@ -268,7 +279,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="粗细"
-                        android:textColor="#333333"
+                        android:textColor="@color/sp_text"
                         android:textSize="11sp" />
 
                     <SeekBar
@@ -343,7 +354,7 @@
                         android:layout_height="32dp"
                         android:gravity="center"
                         android:text="B"
-                        android:textColor="#999999"
+                        android:textColor="@color/sp_text_dim"
                         android:textSize="18sp"
                         android:textStyle="bold" />
 
@@ -353,7 +364,7 @@
                         android:layout_height="32dp"
                         android:gravity="center"
                         android:text="I"
-                        android:textColor="#999999"
+                        android:textColor="@color/sp_text_dim"
                         android:textSize="18sp"
                         android:textStyle="italic" />
 
@@ -363,7 +374,7 @@
                         android:layout_height="32dp"
                         android:gravity="center"
                         android:text="U"
-                        android:textColor="#999999"
+                        android:textColor="@color/sp_text_dim"
                         android:textSize="18sp" />
                 </LinearLayout>
 
@@ -378,7 +389,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="字号"
-                        android:textColor="#333333"
+                        android:textColor="@color/sp_text"
                         android:textSize="11sp" />
 
                     <SeekBar
@@ -449,7 +460,7 @@
                 android:paddingStart="8dp"
                 android:paddingEnd="8dp"
                 android:text="智能模式 ▾"
-                android:textColor="#1F2937"
+                android:textColor="@color/sp_text"
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
@@ -468,8 +479,8 @@
                 android:paddingEnd="12dp"
                 android:selectAllOnFocus="false"
                 android:singleLine="true"
-                android:textColor="#1F2937"
-                android:textColorHint="#9CA3AF"
+                android:textColor="@color/sp_text"
+                android:textColorHint="@color/sp_text_dim"
                 android:textSize="14sp" />
 
             <TextView
@@ -480,7 +491,7 @@
                 android:background="@drawable/bg_search_action"
                 android:gravity="center"
                 android:text="搜索"
-                android:textColor="#FFFFFF"
+                android:textColor="@color/sp_accent_text"
                 android:textSize="14sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -490,14 +501,14 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:background="#FFF8E1"
+            android:background="@color/sp_warn_bg"
             android:gravity="center_vertical"
             android:minHeight="34dp"
             android:paddingStart="10dp"
             android:paddingTop="6dp"
             android:paddingEnd="10dp"
             android:paddingBottom="6dp"
-            android:textColor="#8A5A00"
+            android:textColor="@color/sp_warn"
             android:textSize="12sp"
             android:visibility="gone" />
 
@@ -517,7 +528,7 @@
                 android:background="@drawable/bg_search_control"
                 android:gravity="center"
                 android:text="上一个"
-                android:textColor="#0277BD"
+                android:textColor="@color/sp_accent"
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
@@ -530,7 +541,7 @@
                 android:layout_weight="1"
                 android:gravity="center"
                 android:text="0 / 0"
-                android:textColor="#374151"
+                android:textColor="@color/sp_text"
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
@@ -541,7 +552,7 @@
                 android:background="@drawable/bg_search_control"
                 android:gravity="center"
                 android:text="下一个"
-                android:textColor="#0277BD"
+                android:textColor="@color/sp_accent"
                 android:textSize="14sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -573,16 +584,16 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|center_horizontal"
-            android:layout_marginBottom="18dp"
+            android:layout_marginBottom="14dp"
             android:background="@drawable/bg_sp_pill"
             android:gravity="center"
-            android:minWidth="86dp"
-            android:paddingStart="16dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="7dp"
+            android:minWidth="78dp"
+            android:paddingStart="14dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="6dp"
             android:singleLine="true"
-            android:textColor="#CFDCE1"
+            android:textColor="@color/sp_text_dim"
             android:textSize="12dp"
             android:visibility="gone" />
 

@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -59,6 +61,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.sheetpad.app.BuildConfig
 import com.sheetpad.app.R
 import com.sheetpad.app.data.FileKinds
+import com.sheetpad.app.data.PICK_ALL_HINT
 import com.sheetpad.app.data.LibraryFile
 import com.sheetpad.app.data.label
 import kotlinx.coroutines.delay
@@ -76,12 +79,15 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDelete by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    // 0 关闭 / 1 右上角下拉（顶栏＋）/ 2 底部面板（空状态导入文件）
+    var importMode by remember { mutableStateOf(0) }
     var showAbout by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    // 用自建 contract：单 MIME 时真的把 type 交给系统选择器，小米才不会列出全部文件
+    val picker = rememberLauncherForActivityResult(OpenDocumentsFiltered()) { uris ->
         if (uris.isNotEmpty()) vm.import(uris)
     }
 
@@ -143,7 +149,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 onSelectAll = { selectAllOrNone() },
                 onCancelMulti = { exitMulti() },
                 onDelete = { showDelete = true },
-                onImport = { picker.launch(FileKinds.PICKER_MIME) }
+                onImport = { importMode = 1 }
             )
 
             if (!multi) {
@@ -208,7 +214,12 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                     }
             ) {
                 if (filtered.isEmpty()) {
-                    EmptyState(tab = tab, hasFiles = vm.files.isNotEmpty(), query = query.isNotBlank())
+                    EmptyState(
+                        tab = tab,
+                        hasFiles = vm.files.isNotEmpty(),
+                        query = query.isNotBlank(),
+                        onImport = { importMode = 2 }
+                    )
                 } else {
                     LazyColumn(
                         state = listState,
@@ -296,6 +307,17 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                     showDelete = false
                     vm.delete(shas)
                     exitMulti()
+                }
+            )
+        }
+
+        if (importMode != 0) {
+            ImportPanel(
+                atTop = importMode == 1,
+                onDismiss = { importMode = 0 },
+                onPick = { mimes ->
+                    importMode = 0
+                    picker.launch(mimes)
                 }
             )
         }
@@ -550,7 +572,7 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit, modifier
 }
 
 @Composable
-private fun EmptyState(tab: Int, hasFiles: Boolean, query: Boolean) {
+private fun EmptyState(tab: Int, hasFiles: Boolean, query: Boolean, onImport: () -> Unit) {
     Column(
         Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -575,11 +597,22 @@ private fun EmptyState(tab: Int, hasFiles: Boolean, query: Boolean) {
                 Text("还没有文件", fontSize = 15.sp, color = Palette.text, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "点右上角＋导入 DWG / DXF / PDF / ZIP",
+                    "支持 DWG / DXF / PDF / ZIP",
                     fontSize = 12.sp,
                     color = Palette.sub,
                     textAlign = TextAlign.Center
                 )
+                Spacer(Modifier.height(20.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Palette.accentSoft)
+                        .border(BorderStroke(1.dp, Palette.accentLine), RoundedCornerShape(24.dp))
+                        .clickable(onClick = onImport)
+                        .padding(horizontal = 28.dp, vertical = 12.dp)
+                ) {
+                    Text("导入文件", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Palette.accent)
+                }
             }
 
             else -> {
@@ -592,6 +625,159 @@ private fun EmptyState(tab: Int, hasFiles: Boolean, query: Boolean) {
 }
 
 /** 删除确认：屏幕正中，确认按钮红色（用户定稿：不要底部弹窗） */
+/**
+ * 导入面板：两种呈现，同一套条目。
+ *
+ * ① atTop = true（顶栏＋）：贴在 ＋ 号下方的右上角下拉，位置跟着按钮走；
+ * ② atTop = false（空状态「导入文件」）：底部面板。
+ *
+ * 每条只带一个具体 MIME——多 MIME 在小米的 SAF 选择器里等于不过滤。
+ * 最后一条「全部文件」是兜底：个别 ROM 把 dwg/dxf 标成 octet-stream 时，
+ * 定向入口里会灰掉点不动，从这条能选进来，导入时再按扩展名 + 魔数判一遍。
+ */
+@Composable
+private fun ImportPanel(atTop: Boolean, onDismiss: () -> Unit, onPick: (Array<String>) -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0x66040A0D))
+                    .clickable(onClick = onDismiss)
+            )
+            val panelShape = if (atTop) RoundedCornerShape(14.dp)
+            else RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+
+            Column(
+                Modifier
+                    .then(
+                        if (atTop) Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            // 顶栏 64dp、按钮 44dp 居中：面板接在＋号正下方
+                            .padding(end = 12.dp, top = 56.dp)
+                            .width(300.dp)
+                        else Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    )
+                    .clip(panelShape)
+                    .background(Color(0xFF182026))
+                    .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), panelShape)
+                    .then(if (atTop) Modifier else Modifier.navigationBarsPadding())
+                    .padding(
+                        start = 10.dp,
+                        end = 10.dp,
+                        top = if (atTop) 8.dp else 10.dp,
+                        bottom = if (atTop) 8.dp else 16.dp
+                    )
+            ) {
+                if (!atTop) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0x2EFFFFFF))
+                    )
+                    Spacer(Modifier.height(14.dp))
+                }
+                Text(
+                    "导入文件",
+                    fontSize = if (atTop) 13.sp else 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (atTop) Palette.sub else Palette.text,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
+                )
+                PICK_ENTRIES.forEach { entry ->
+                    ImportRow(
+                        badge = entry.badge,
+                        badgeColor = entry.badgeColor,
+                        title = entry.title,
+                        hint = entry.hint,
+                        dim = false,
+                        rowHeight = if (atTop) 46.dp else 54.dp
+                    ) { onPick(arrayOf(entry.mime)) }
+                }
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp)
+                        .height(1.dp)
+                        .background(Color(0x14FFFFFF))
+                )
+                Spacer(Modifier.height(4.dp))
+                ImportRow(
+                    badge = "全",
+                    badgeColor = Color(0xFF9BAAB2),
+                    title = "全部文件",
+                    hint = PICK_ALL_HINT,
+                    dim = true,
+                    rowHeight = if (atTop) 46.dp else 54.dp
+                ) { onPick(FileKinds.PICKER_MIME) }
+            }
+        }
+    }
+}
+
+private class ImportEntry(
+    val badge: String,
+    val badgeColor: Color,
+    val title: String,
+    val hint: String,
+    val mime: String
+)
+
+private val PICK_ENTRIES = listOf(
+    ImportEntry("PDF", Palette.pdfAmber, "PDF 文档", "只列 PDF", "application/pdf"),
+    ImportEntry("DWG", Palette.accent, "DWG 图纸", "只列 DWG", "image/vnd.dwg"),
+    ImportEntry("DXF", Palette.accent, "DXF 图纸", "只列 DXF", "image/vnd.dxf"),
+    ImportEntry("ZIP", Palette.zipBlue, "压缩包", "ZIP，其它走全部文件", "application/zip")
+)
+
+@Composable
+private fun ImportRow(
+    badge: String,
+    badgeColor: Color,
+    title: String,
+    hint: String,
+    dim: Boolean,
+    rowHeight: Dp,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(rowHeight)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(badgeColor.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(badge, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = badgeColor)
+        }
+        Text(
+            title,
+            fontSize = if (dim) 14.sp else 14.5.sp,
+            color = if (dim) Color(0xFF9BAAB2) else Color(0xFFE4EDF1),
+            modifier = Modifier.weight(1f)
+        )
+        Text(hint, fontSize = 11.5.sp, color = Color(0xFF6F7D85))
+    }
+}
+
 @Composable
 private fun DeleteDialog(count: Int, onCancel: () -> Unit, onConfirm: () -> Unit) {
     Dialog(onDismissRequest = onCancel) {

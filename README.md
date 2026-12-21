@@ -4,7 +4,7 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.0.09**（PDF 页沉浸全屏、放大上限 8 倍并显示倍数、导入只收图纸类）
+当前版本 **v1.0.10**（PDF 页全屏且顶栏常显、搜索批注面板改深色、导入拆五条单 MIME 入口）
 
 > CAD 内核来自 **[虹图 CAD](https://github.com/wch887292/hongtu-cad)**，感谢原作者以 GPL-3.0 开源。
 
