@@ -4,6 +4,8 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
+> 本项目站在 **CleanCAD Viewer** 的肩膀上。没有原作者的 GPL-3.0 开源，就没有阅图。
+
 ## 定位
 
 工地上、车里、机房里面看图纸，最怕的是：打开慢、弹广告、要登录、图纸被传到别人服务器。
@@ -38,6 +40,18 @@ git submodule update --init --recursive   # LibreDWG
 ```
 
 需要 Android SDK、NDK 与 CMake，以及 PATH 上的 Perl（LibreDWG 构建用）。
+
+## 致谢
+
+这个项目不是从零开始的，大部分难啃的骨头是别人先啃下来的：
+
+- **[CleanCAD Viewer](https://github.com/june690602-blip/opendwg)**（`june690602-blip/opendwg`）——**本项目的起点与原 CAD 内核来源**。DWG 解码与 JNI 序列化、空间索引、图框聚类、XCLIP 部分穿越填充的几何裁剪，这些都是原作者一个人写完并以 GPL-3.0 开源的。感谢他，也感谢他愿意让后来者直接站上去。
+- **[GNU LibreDWG](https://www.gnu.org/software/libredwg/)** —— DWG 解析引擎，整个格式支持的地基。DWG 是闭源格式，能读它全靠这个项目二十多年的逆向工作。
+- **[Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio)**（HakanSeven12）—— 交互与手势设计、安卓端工程组织上的重要参考，也证明了纯 Rust/Kotlin 方案在移动端是可行的。
+- **AndroidX / Material Components** —— 基础框架与控件。
+- **Noto Sans CJK / Noto Serif CJK**（思源黑体 / 思源宋体）—— 应用字体与图标字标。
+
+还有那些把 DWG 二进制格式一点点写成文档的人，没有他们的笔记，上面这些代码都无从谈起。
 
 ## 许可
 
