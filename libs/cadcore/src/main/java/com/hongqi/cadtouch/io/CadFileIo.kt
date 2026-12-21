@@ -103,13 +103,19 @@ class CadFileIo {
         }
 
         if (isDwg) {
-            if (!DwgBridge.isAvailable) {
+            if (!CadBinBridge.isAvailable && !DwgBridge.isAvailable) {
                 throw IOException(
                     "这台设备没能加载 DWG 解码库（LibreDWG），可能是 CPU 架构不在支持范围内。\n" +
                         "本包内置 arm64-v8a 与 armeabi-v7a 两种；\n" +
                         "临时办法：把图纸另存为 DXF 后再打开，其它功能不受影响。"
                 )
             }
+            // 第一优先：原生直写 CadBinary（DWG 在内存里解出图形，中间不落 113MB 文本）
+            val nativeDoc = tryNative(file, displayName, onProgress)
+            if (nativeDoc != null) {
+                return OpenResult.Drawing(nativeDoc, emptyList(), displayName)
+            }
+
             // 必须落在应用自己的缓存目录：源文件可能在 SAF / 只读目录，写同目录会失败。
             // File.createTempFile 在 Android 上默认指到 /data/user/0/<包名>/cache。
             val dxfFile = try {
@@ -143,6 +149,46 @@ class CadFileIo {
         doc.sourceFormat = "DXF"
         doc.sourceName = displayName
         return OpenResult.Drawing(doc, reader.collectedWarnings(), displayName)
+    }
+
+
+    /**
+     * 原生直写通道。失败（老版本 so 缺失、加密图纸、一个图元都没解出来）返回 null，
+     * 调用方自然回退到 DXF 中转的通道。
+     */
+    private fun tryNative(
+        file: File,
+        displayName: String,
+        onProgress: ((Int) -> Unit)?
+    ): CadDocument? {
+        if (!CadBinBridge.isAvailable) return null
+        val bin = try {
+            File.createTempFile("native_", ".bin")
+        } catch (t: Throwable) {
+            File(file.parentFile ?: file, "native_${System.currentTimeMillis()}.bin")
+        }
+        return try {
+            onProgress?.invoke(10)
+            val code = CadBinBridge.nativeDwgToCadBinary(file.absolutePath, bin.absolutePath)
+            onProgress?.invoke(80)
+            if (code != 0 || bin.length() == 0L) {
+                null
+            } else {
+                val doc = CadBinary.read(bin)
+                if (doc == null || doc.entities.isEmpty()) {
+                    null
+                } else {
+                    doc.sourceFormat = "DWG"
+                    doc.sourceName = displayName
+                    onProgress?.invoke(100)
+                    doc
+                }
+            }
+        } catch (t: Throwable) {
+            null
+        } finally {
+            bin.delete()
+        }
     }
 
     /** 保存 DXF（返回写入字节数） */
