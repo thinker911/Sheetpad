@@ -39,13 +39,24 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            // PDFium 与 OCR 运行库各带一份 libc++_shared.so，留一份
+            pickFirsts += ['**/libc++_shared.so']
+        }
+        resources {
+            // PDFBox 拉进来的 BouncyCastle 带了一整套"后量子"算法参数表（约 7.8MB），
+            // 我们只用到它的常规加密与字体功能，这些表永远加载不到，直接不进包
+            excludes += ['org/bouncycastle/pqc/**']
+        }
     }
 }
 
 dependencies {
     implementation project(':libs:cadcore')
-    implementation project(':libs:pdfview')
+    implementation project(':libs:pdfreader')
+    // 打印前用 PDFBox 数页数；阅读内核内部也用同一份，这里显式声明避免版本漂移
+    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
 
     implementation platform('androidx.compose:compose-bom:2025.06.01')
     implementation 'androidx.compose.ui:ui'

@@ -4,7 +4,7 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.0.05**（DWG 原生二进制管线：不再落地 113MB DXF 文本）
+当前版本 **v1.0.06**（PDF 换成 PDFium 阅读内核：连续画布、文本/OCR 搜索、批注）
 
 > CAD 内核来自 **[虹图 CAD](https://github.com/wch887292/hongtu-cad)**，感谢原作者以 GPL-3.0 开源。
 
@@ -39,7 +39,7 @@
 | 模块 | 内容 | 来源 |
 |---|---|---|
 | `libs/cadcore` | DWG（LibreDWG JNI，含预编译 so）、DXF 读写、图元与几何模型、画布 View、导出 PDF | 虹图 CAD + 自写导出 |
-| `libs/pdfview` | PDF 查看、自由缩放、打印适配器、共享 | 自写，基于系统 `PdfRenderer` |
+| `libs/pdfreader` | PDF 阅读与浏览、文本层/OCR 搜索、批注写回 | [MyPDF](https://github.com/g-o-d-v/MyPDF)（Apache-2.0）+ [android-pdf-search-engine](https://github.com/g-o-d-v/android-pdf-search-engine) |
 | `app` | 界面（Compose）、文件库、导入 / 多选 / 收藏、三个查看界面 | 自写 |
 
 细节见 **[docs/kernel/INTEGRATION.md](docs/kernel/INTEGRATION.md)**。
@@ -48,7 +48,8 @@
 
 - Kotlin；界面用 Compose（Material3），两块画布（CAD / PDF）仍是原生 View —— 手感与性能要自己控
 - DWG 走预编译的 LibreDWG JNI，不需要 NDK 重建
-- PDF 走系统 `PdfRenderer`，PDF 导出走系统 `PdfDocument`，**不打包任何第三方 PDF 库**
+- PDF 阅读走 **PDFium**（`AndroidPdfViewer`）渲染，文本层与 OCR 搜索走 `android-pdf-search-engine`
+  （Paddle Lite + PP-OCRv4），批注写回用 **PDFBox-Android**；CAD 导出 PDF 仍走系统 `PdfDocument`
 - 打印走 `PrintManager`，共享走 `FileProvider`
 - `minSdk 24`，ABI `arm64-v8a` / `armeabi-v7a`
 
@@ -56,7 +57,7 @@
 
 ```bash
 # 内核
-./gradlew :libs:cadcore:assembleDebug :libs:pdfview:assembleDebug
+./gradlew :libs:cadcore:assembleDebug :libs:pdfreader:assembleDebug
 # 应用（APK 落在 app/build/outputs/apk/release/）
 ./gradlew :app:assembleRelease
 # 宿主机上能跑的部分（DXF 解析、压缩包索引、列表逻辑）
@@ -72,7 +73,11 @@
 - **[GNU LibreDWG](https://www.gnu.org/software/libredwg/)** —— DWG 解析引擎，整个格式支持的地基。DWG 是闭源格式，能读它全靠这个项目二十多年的逆向工作。
 - **[CleanCAD Viewer](https://github.com/june690602-blip/opendwg)**（`june690602-blip/opendwg`）—— 设计参照：空间索引、图框聚类、XCLIP 穿越填充的裁剪思路。M4 的图框页签与性能优化计划从这里借。
 - **[Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio)** —— 交互与手势设计的参考，也证明了纯自研渲染在移动端可行。
-- **[MJ PDF](https://gitlab.com/mudlej_android/mj_pdf_reader)** / **[barteksc/AndroidPdfViewer](https://github.com/barteksc/AndroidPdfViewer)** —— PDF 这条线最初评估过，最终因为"只看 PDF"用不上文字层、而打包 PDFium 需要自行编译 Chromium 树，改用了系统引擎。它们的渲染分层与手势处理仍是本项目的参考。
+- **[MyPDF](https://github.com/g-o-d-v/MyPDF)**（`g-o-d-v/MyPDF`，**Apache-2.0**）—— **v1.0.06 起 PDF 阅读页的来源**。`libs/pdfreader` 里的阅读与浏览、文本选择、搜索面板、批注层与批注写回，都是作者写的；我们只剥掉了它的 Firebase 诊断和首页/文件管理那些与看图无关的部分，并把「打印」「分享」通过 `PdfHost` 交回宿主导航。原项目的 LICENSE 保留在 `libs/pdfreader/LICENSE`。
+- **[android-pdf-search-engine](https://github.com/g-o-d-v/android-pdf-search-engine)**（同作者，Apache-2.0）—— 施工图这类扫描件的关键词搜索靠它：文本层优先，无文字层时用 Paddle Lite 跑 PP-OCRv4。
+- **[barteksc/AndroidPdfViewer](https://github.com/barteksc/AndroidPdfViewer)** / **[PdfiumAndroid](https://github.com/barteksc/PdfiumAndroid)** —— PDFium 的 Android 封装，页渲染与缩放手势的底座。
+- **[PDFBox-Android](https://github.com/TomRoush/PdfBox-Android)** —— 批注写回 PDF 用的 PDF 读写库。
+- **[MJ PDF](https://gitlab.com/mudlej_android/mj_pdf_reader)** —— PDF 这条路最早的评估对象，连续滚动的阅读手感参照过它。
 - **AndroidX / Material Components**、**Noto Sans CJK / Noto Serif CJK**。
 
 还有那些把 DWG 二进制格式一点点写成文档的人，没有他们的笔记，上面这些代码都无从谈起。

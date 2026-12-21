@@ -22,8 +22,6 @@ class CadFileIo {
     sealed class OpenResult {
         class Drawing(val doc: CadDocument, val warnings: List<String>, val name: String) : OpenResult()
 
-        class Pdf(val underlay: PdfUnderlay, val name: String) : OpenResult()
-
         /** 压缩包：交给界面逐层浏览，用户点哪张再解哪张 */
         class Archive(val book: ArchiveBook) : OpenResult() {
             val archiveName: String get() = book.displayName
@@ -92,8 +90,9 @@ class CadFileIo {
     ): OpenResult {
         val ext = displayName.substringAfterLast('.', "").lowercase()
 
+        // PDF 走独立的阅读内核（libs/pdfreader），CAD 这边不再接底图
         if (ext == "pdf" || (ext.isBlank() && looksLikePdf(file))) {
-            return OpenResult.Pdf(PdfUnderlay.open(file), displayName)
+            throw IOException("这是 PDF，请用 PDF 阅读器打开")
         }
 
         val isDwg = when (ext) {

@@ -26,7 +26,7 @@ object Opener {
         return when {
             magic != ArchiveKind.UNKNOWN -> ArchiveActivity.intent(context, file, name)
             FileKinds.of(ext) == FileKind.ZIP -> ArchiveActivity.intent(context, file, name)
-            FileKinds.of(ext) == FileKind.PDF -> PdfActivity.intent(context, file, name)
+            FileKinds.of(ext) == FileKind.PDF -> PdfReader.intent(context, file, name)
             else -> CadActivity.intent(context, file, name)
         }
     }

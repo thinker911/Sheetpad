@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 阅图深色底：与 App 的 Palette 一致，阅读页不再用上游的浅灰 + 蓝顶栏 -->
+    <color name="sp_bg">#0E1418</color>
+    <color name="sp_text">#E9EFF2</color>
+</resources>

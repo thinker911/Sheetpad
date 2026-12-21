@@ -28,9 +28,9 @@ import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.view.CadView
 import com.sheetpad.app.R
 import com.sheetpad.app.data.DerivedCache
+import com.sheetpad.app.pdf.PdfActions
 import com.sheetpad.app.ui.MessagePill
 import com.sheetpad.app.ui.SheetpadTheme
-import com.sheetpad.pdf.PdfShare
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -113,7 +113,6 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     }
                 }
 
-                is CadFileIo.OpenResult.Pdf -> error = "这个文件其实是 PDF，请用 PDF 查看器打开"
                 is CadFileIo.OpenResult.Archive -> error = "这个文件是压缩包，先进压缩包再点里面的图纸"
             }
         }.onFailure { failure ->
@@ -153,7 +152,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     }
                     exporting = false
                     outcome.onSuccess { file ->
-                        val shared = PdfShare.shareFile(context, file, name.substringBeforeLast('.', name))
+                        val shared = PdfActions.shareFile(context, file, name.substringBeforeLast('.', name))
                         note = if (shared) "已生成 PDF，选择要分享到哪里" else "已生成 PDF：${file.name}"
                     }.onFailure { note = "导出失败：${it.message ?: it.javaClass.simpleName}" }
                 }

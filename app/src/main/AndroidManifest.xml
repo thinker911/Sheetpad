@@ -4,6 +4,7 @@
     <!-- 不申请任何存储权限：导入走 SAF，导出/分享走 FileProvider -->
 
     <application
+        android:name=".SheetpadApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -71,10 +72,16 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
 
-        <activity
-            android:name=".viewer.PdfActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:exported="false" />
+        <!-- 分享/打印 PDF 要经 FileProvider 把私有目录里的副本授出去 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <activity
             android:name=".viewer.ArchiveActivity"

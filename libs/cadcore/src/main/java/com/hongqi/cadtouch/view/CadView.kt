@@ -11,7 +11,6 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
-import com.hongqi.cadtouch.io.PdfUnderlay
 import com.hongqi.cadtouch.model.ArcEntity
 import com.hongqi.cadtouch.model.Bounds
 import com.hongqi.cadtouch.model.CadDocument
@@ -49,7 +48,7 @@ class CadView @JvmOverloads constructor(
 ) : View(context, attrs, defStyle) {
 
     enum class Mode {
-        PAN, LINE, POLYLINE, RECT, CIRCLE, ARC, TEXT, SELECT, ERASE, MEASURE, PDF_ALIGN,
+        PAN, LINE, POLYLINE, RECT, CIRCLE, ARC, TEXT, SELECT, ERASE, MEASURE,
         MOVE, COPY, ROTATE, OFFSET
     }
 
@@ -100,16 +99,6 @@ class CadView @JvmOverloads constructor(
     private var opBase: Point2? = null
     private var opSide: Point2? = null
 
-    // PDF 底图
-    private var pdf: PdfUnderlay? = null
-    private var pdfPage = 0
-    private var pdfAlpha = 110
-    private var pdfScale = 25.4 / 72.0     // 图纸单位 / PDF 点（默认按毫米，1pt≈0.353mm）
-    private var pdfOrigin = Point2(0.0, 0.0)
-    private var pdfBitmap: Bitmap? = null
-    private var pdfBitmapPage = -1
-    private var pdfBitmapWidth = 0
-
     // ------------------------------------------------------------ 画笔
 
     private val bgPaint = Paint().apply { color = Color.parseColor("#1B1E23") }
@@ -140,7 +129,6 @@ class CadView @JvmOverloads constructor(
         color = Color.parseColor("#29B6F6")
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f, 8f), 0f)
     }
-    private val pdfPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.parseColor("#00E5FF")
@@ -162,11 +150,6 @@ class CadView @JvmOverloads constructor(
     private val scaleDetector = ScaleGestureDetector(context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                if (pdf != null && mode == Mode.PDF_ALIGN) {
-                    pdfScale = (pdfScale * detector.scaleFactor).coerceIn(1e-4, 1e4)
-                    invalidate()
-                    return true
-                }
                 val f = detector.scaleFactor.toDouble()
                 zoomAt(detector.focusX, detector.focusY, f)
                 return true
@@ -207,7 +190,6 @@ class CadView @JvmOverloads constructor(
     // ------------------------------------------------------------ 文档装载
 
     fun setDocument(newDoc: CadDocument, fit: Boolean = true) {
-        pdfBitmapPage = -1
         doc = newDoc
         spatial = null
         spatialFor = null
@@ -230,67 +212,6 @@ class CadView @JvmOverloads constructor(
         onDocumentChanged?.invoke()
     }
 
-    // ------------------------------------------------------------ PDF 底图
-
-    fun attachPdf(underlay: PdfUnderlay, page: Int = 0) {
-        pdf?.close()
-        pdf = underlay
-        pdfPage = page.coerceIn(0, underlay.pageCount - 1)
-        pdfScale = 25.4 / 72.0
-        pdfBitmap = null
-        pdfBitmapPage = -1
-        pdfBitmapWidth = 0
-        pdfOrigin = Point2(0.0, 0.0)
-        mode = Mode.PDF_ALIGN
-        fitToView()
-        invalidate()
-        notifyStatus()
-    }
-
-    fun hasPdf(): Boolean = pdf != null
-    fun pdfPageIndex(): Int = pdfPage
-    fun pdfPageCount(): Int = pdf?.pageCount ?: 0
-    fun pdfName(): String? = pdf?.name
-
-    fun setPdfPage(index: Int) {
-        val p = pdf ?: return
-        val i = index.coerceIn(0, p.pageCount - 1)
-        if (i == pdfPage) return
-        pdfPage = i
-        pdfBitmapPage = -1
-        pdfBitmap = null
-        invalidate()
-        notifyStatus()
-    }
-
-    fun nextPdfPage() = setPdfPage(pdfPage + 1)
-    fun prevPdfPage() = setPdfPage(pdfPage - 1)
-
-    fun setPdfAlpha(alpha: Int) {
-        pdfAlpha = alpha.coerceIn(10, 255)
-        invalidate()
-    }
-
-    fun pdfAlphaValue(): Int = pdfAlpha
-
-    /** PDF 底图在世界坐标里的包围盒 */
-    private fun pdfWorldBounds(): Bounds? {
-        val p = pdf ?: return null
-        val (w, h) = p.pageSize(pdfPage)
-        return Bounds(pdfOrigin.x, pdfOrigin.y, pdfOrigin.x + w * pdfScale, pdfOrigin.y + h * pdfScale)
-    }
-
-    fun detachPdf() {
-        pdf?.close()
-        pdf = null
-        pdfBitmap = null
-        pdfBitmapPage = -1
-        pdfPage = 0
-        if (mode == Mode.PDF_ALIGN) mode = Mode.PAN
-        invalidate()
-        notifyStatus()
-    }
-
     // ------------------------------------------------------------ 视图变换
 
     fun worldToScreenX(x: Double) = (offsetX + (x - renderer.origin.x) * scale).toFloat()
@@ -303,10 +224,7 @@ class CadView @JvmOverloads constructor(
 
     fun fitToView() {
         val d = doc
-        var b = d?.robustContentBounds()
-        val pb = pdfWorldBounds()
-        if (b == null) b = pb
-        else if (pb != null) b = b.union(pb)
+        val b = d?.robustContentBounds()
         if (b == null || width == 0 || height == 0) {
             // 视图还没测量出来，等 onSizeChanged 再自适应
             scale = 1.0
@@ -343,12 +261,8 @@ class CadView @JvmOverloads constructor(
     }
 
     private fun panBy(dx: Float, dy: Float) {
-        if (mode == Mode.PDF_ALIGN && pdf != null) {
-            pdfOrigin = Point2(pdfOrigin.x - dx / scale, pdfOrigin.y + dy / scale)
-        } else {
-            offsetX += dx
-            offsetY += dy
-        }
+        offsetX += dx
+        offsetY += dy
         invalidate()
     }
 
@@ -362,7 +276,6 @@ class CadView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         canvas.drawPaint(bgPaint)
         drawGrid(canvas)
-        drawPdf(canvas)
 
         val d = doc
         if (d != null) {
@@ -457,33 +370,6 @@ class CadView @JvmOverloads constructor(
             }
         }
         return best
-    }
-
-    private fun drawPdf(canvas: Canvas) {
-        val p = pdf ?: return
-        val bmp = ensurePdfBitmap()
-        if (bmp == null || bmp.isRecycled) return
-        val (pw, ph) = p.pageSize(pdfPage)
-        val left = worldToScreenX(pdfOrigin.x)
-        val right = worldToScreenX(pdfOrigin.x + pw * pdfScale)
-        val top = worldToScreenY(pdfOrigin.y + ph * pdfScale)
-        val bottom = worldToScreenY(pdfOrigin.y)
-        pdfPaint.alpha = pdfAlpha
-        canvas.drawBitmap(bmp, null, RectF(left, top, right, bottom), pdfPaint)
-    }
-
-    private fun ensurePdfBitmap(): Bitmap? {
-        val p = pdf ?: return null
-        val (pw, _) = p.pageSize(pdfPage)
-        val screenWidth = (pw * pdfScale * scale).toInt()
-        val target = screenWidth.coerceIn(480, 3000)
-        val need = pdfBitmap == null || pdfBitmapPage != pdfPage || target > pdfBitmapWidth * 1.6
-        if (need) {
-            pdfBitmap = p.bitmap(pdfPage, target)
-            pdfBitmapPage = pdfPage
-            pdfBitmapWidth = target
-        }
-        return pdfBitmap
     }
 
     private fun drawEntities(canvas: Canvas, d: CadDocument) {
@@ -740,7 +626,7 @@ class CadView @JvmOverloads constructor(
     }
 
     private fun updateCursor(x: Float, y: Float) {
-        if (doc == null && pdf == null) return
+        if (doc == null) return
         val w = screenToWorld(x, y)
         val s = findSnap(w)
         snapWorld = s
@@ -856,8 +742,6 @@ class CadView @JvmOverloads constructor(
                 if (measurePoints.size > 3) measurePoints.clear()
                 invalidate()
             }
-
-            Mode.PDF_ALIGN -> Unit
 
             Mode.MOVE, Mode.COPY -> {
                 if (opEntity == null) {
@@ -1202,10 +1086,6 @@ class CadView @JvmOverloads constructor(
         sb.append("   比例 1:").append(formatScale())
         if (d != null) {
             sb.append("   图元 ").append(d.entities.size)
-        }
-        val pdfName = pdf?.name
-        if (pdfName != null) {
-            sb.append("   PDF ").append(pdfPage + 1).append("/").append(pdf?.pageCount ?: 0)
         }
         if (measurePoints.size == 2) {
             val len = measurePoints[0].distanceTo(measurePoints[1])

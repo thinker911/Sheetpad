@@ -1,0 +1,49 @@
+apply plugin: 'com.android.library'
+
+/*
+ * PDF 阅读 / 搜索 / 批注内核。
+ *
+ * 这一层不是我们写的：源码来自开源项目 MyPDF（g-o-d-v/MyPDF，Apache-2.0），
+ * 取的是它的查看+浏览、文本层/OCR 搜索、批注三块，Firebase 诊断与它自己的
+ * 首页/创建/转换/页面管理那些与看图无关的模块没有引进来。
+ * 保留原包名 com.nless.mypdf，这样它内部的 R 资源与类引用不用改写，
+ * 出问题也方便对着上游 diff。详见仓库根目录 README 的「致谢」。
+ */
+android {
+    namespace 'com.nless.mypdf'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 24
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        // PDFium 与搜索库的 OCR 运行库都会带一份 libc++_shared.so，留一份就够
+        pickFirsts += ['**/libc++_shared.so']
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.documentfile:documentfile:1.0.1'
+
+    // PDFium 渲染 + 连续滚动浏览（MyPDF 用的同款分支）
+    implementation 'com.github.mhiew:android-pdf-viewer:3.2.0-beta.3'
+    // 批注写回 PDF（涂鸦 / 箭头 / 文字）
+    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
+    // 文本层搜索 + 扫描页 OCR（Paddle Lite）
+    implementation 'com.github.g-o-d-v:android-pdf-search-engine:0.1.0-alpha03'
+}
