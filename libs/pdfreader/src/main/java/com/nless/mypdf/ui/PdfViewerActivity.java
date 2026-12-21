@@ -1366,6 +1366,12 @@ public class PdfViewerActivity extends AppCompatActivity {
         pdfName = getIntent().getStringExtra("pdf_name");
         parentUriStr = getIntent().getStringExtra("parent_uri");
 
+        // 宿主 App 常常只有一条文件路径（自己私有目录里的副本），没有 content:// 授权。
+        // 这类场景直接按 file:// 处理，否则会出现「点了没反应」——页面起来立刻 finish。
+        if (uriString == null && pdfPath != null && !pdfPath.isEmpty()) {
+            uriString = Uri.fromFile(new File(pdfPath)).toString();
+        }
+
         if (uriString != null) {
             pdfUri = Uri.parse(uriString);
             currentFileName = pdfName;
@@ -1515,7 +1521,11 @@ public class PdfViewerActivity extends AppCompatActivity {
         Log.d("PdfOpenPerf", "Pdfium load started, passwordSupplied="
                 + (renderPassword != null && !renderPassword.isEmpty())
                 + ", fallbackTemp=" + !loadingOriginalEncryptedSource);
-        pdfView.fromUri(renderUri)
+        com.github.barteksc.pdfviewer.PDFView.Configurator configurator =
+                renderUri != null && "file".equals(renderUri.getScheme())
+                        ? pdfView.fromFile(new File(renderUri.getPath()))
+                        : pdfView.fromUri(renderUri);
+        configurator
                 .password(renderPassword == null || renderPassword.isEmpty() ? null : renderPassword)
                 .defaultPage(targetPageIndex)
                 .enableSwipe(true)
