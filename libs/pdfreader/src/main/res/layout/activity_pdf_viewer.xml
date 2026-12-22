@@ -304,12 +304,11 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <View
-                android:id="@+id/divider_line"
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:background="@color/sp_glass_line" />
-
+            <!--
+                v1.0.27：删掉这里原来的 1dp divider_line。
+                它是横贯 match_parent 的直角细线，两端会顶出 12dp 圆角之外，
+                和外框描边的顶边叠成「框的上方边缘左右还有线条」。外框现在改成只画左右下三边。
+            -->
             <!--
                 v1.0.26：外框到胶囊也留 10dp（跟胶囊之间那 10dp 一个值），
                 以前上下是 0、左右只有 5dp，三个格子直接贴在外框和分割线上。

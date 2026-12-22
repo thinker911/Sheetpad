@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    v1.0.27 第 22 条：底部临时提示条（A 版）。
+    以前用系统 Toast，从 Android 11 起自定义视图规则收紧，且样式是深灰块 + App 图标，与 ⋮ 菜单两套。
+    现在白 95% 玻璃 + 1dp 天青 52% 描边、圆角 14，宽度随文字，由 PopupWindow 贴底显示。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#F2FFFFFF" />
+    <stroke android:width="1dp" android:color="@color/sp_glass_edge" />
+    <corners android:radius="14dp" />
+</shape>

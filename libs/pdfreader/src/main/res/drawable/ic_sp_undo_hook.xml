@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
+    v1.0.27：按墨迹包围盒重心把撤销箭头挪到 (12,12)。
+    原 path 墨迹范围 x 2..22.47、y 7..16，重心 (12.235, 11.5)，视觉上整体偏上；
+    位移取 x -0.24、y +0.5。
     v1.0.25：撤销重画成标准 ↩（Material undo 轮廓，一条闭合 path）。
-    v1.0.23 那版是「折线 + 独立三角」，21dp 下拼不成一枚箭头，真机看着是上三角下钩子两块。
-    颜色改走主题天青 @color/sp_accent，跟保存图标同色。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path
-        android:pathData="M12.5,8C9.85,8 7.45,8.99 5.6,10.6L2,7V16H11L7.38,12.38C8.77,11.22 10.54,10.5 12.5,10.5C16.04,10.5 19.05,12.81 20.1,16L22.47,15.22C21.08,11.03 17.15,8 12.5,8Z"
-        android:fillColor="@color/sp_accent" />
+    <group android:translateX="-0.24" android:translateY="0.5">
+        <path
+            android:pathData="M12.5,8C9.85,8 7.45,8.99 5.6,10.6L2,7V16H11L7.38,12.38C8.77,11.22 10.54,10.5 12.5,10.5C16.04,10.5 19.05,12.81 20.1,16L22.47,15.22C21.08,11.03 17.15,8 12.5,8Z"
+            android:fillColor="@color/sp_accent" />
+    </group>
 </vector>

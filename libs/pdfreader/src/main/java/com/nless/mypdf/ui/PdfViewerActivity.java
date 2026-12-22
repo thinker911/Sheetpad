@@ -31,8 +31,10 @@ import android.view.MotionEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.PopupWindow;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -219,9 +221,12 @@ public class PdfViewerActivity extends AppCompatActivity {
     private int pillPage = 0;
     private int pillPageCount = 1;
     private float shownZoom = 1f;
-    private View dividerLine;
     private LinearLayout llEditToolsRow;
     private ImageView ivToolDrag, ivToolDoodle, ivToolText;
+
+    // v1.0.27：底部玻璃提示条（取代系统 Toast）
+    private PopupWindow glassHintPopup;
+    private Runnable glassHintDismissTask;
 
     private LinearLayout llDoodleProperties;
     private TextView tvPenTool, tvArrowTool, tvShapeTool;
@@ -415,7 +420,6 @@ public class PdfViewerActivity extends AppCompatActivity {
         }
         updateHistoryButtonsTint(false, false);
         ivMore = findViewById(R.id.iv_more);
-        dividerLine = findViewById(R.id.divider_line);
 
         llEditToolsRow = findViewById(R.id.ll_edit_tools_row);
         ivToolDrag = findViewById(R.id.iv_tool_drag);
@@ -1352,12 +1356,22 @@ public class PdfViewerActivity extends AppCompatActivity {
         }
     }
 
-    /** 撤销 / 保存图标的两档颜色：可用实天青，不可用同色 38% */
+    /**
+     * 撤销 / 保存图标的两档状态：可用实天青，不可用同色 24%（@color/sp_accent_dim）。
+     * v1.0.27：不再用 setColorFilter 现场压暗 —— 这两枚矢量一描一边混填，
+     * 真机上滤镜一处生效一处不生效，改成两套 drawable 按状态 setImageResource。
+     */
     private void updateHistoryButtonsTint(boolean canUndo, boolean canSave) {
-        int on = getColor(R.color.sp_accent);
-        int off = (on & 0x00FFFFFF) | 0x61000000;
-        if (ivUndo != null) ivUndo.setColorFilter(canUndo ? on : off);
-        if (ivSave != null) ivSave.setColorFilter(canSave ? on : off);
+        if (ivUndo != null) {
+            ivUndo.setImageResource(canUndo
+                    ? R.drawable.ic_sp_undo_hook
+                    : R.drawable.ic_sp_undo_hook_dim);
+        }
+        if (ivSave != null) {
+            ivSave.setImageResource(canSave
+                    ? R.drawable.ic_sp_save_disk
+                    : R.drawable.ic_sp_save_disk_dim);
+        }
     }
 
     private void clearTextSelectionUi() {
@@ -2469,7 +2483,6 @@ public class PdfViewerActivity extends AppCompatActivity {
             ivSave.setVisibility(View.VISIBLE);
 
             annotationPanelContainer.setVisibility(View.VISIBLE);
-            dividerLine.setVisibility(View.VISIBLE);
             llEditToolsRow.setVisibility(View.VISIBLE);
             tvAnnotationPageWarning.setVisibility(View.VISIBLE);
 
@@ -2708,7 +2721,7 @@ public class PdfViewerActivity extends AppCompatActivity {
 
     private void handleSaveAction() {
         if (pdfOverlay == null || pdfOverlay.isActionStackEmpty()) {
-            Toast.makeText(this, "当前没有任何批注内容，无需保存", Toast.LENGTH_SHORT).show();
+            showGlassHint("当前没有任何批注内容，无需保存");
             return;
         }
         if (pdfSecurityInfo == null) {
@@ -2820,7 +2833,7 @@ public class PdfViewerActivity extends AppCompatActivity {
     private void executeOverwriteSave() {
         if (pdfUri == null) return;
         if (pdfOverlay == null || pdfOverlay.isActionStackEmpty()) {
-            Toast.makeText(this, "当前没有任何批注内容，无需保存", Toast.LENGTH_SHORT).show();
+            showGlassHint("当前没有任何批注内容，无需保存");
             return;
         }
 
@@ -3216,6 +3229,84 @@ public class PdfViewerActivity extends AppCompatActivity {
         host.onShare(this, path, name == null ? "文档" : name);
     }
 
+    // ===== v1.0.27 第 22 条：底部玻璃提示条（A 版，取代系统 Toast） =====
+
+    /**
+     * 白 95% 玻璃 + 1dp 天青描边、圆角 14，宽度随文字，贴底居中（导航栏高度 + 16dp）。
+     * 系统 Toast 从 Android 11 起自定义视图规则收紧，而且它是深灰块 + App 图标，跟 ⋮ 菜单两套外观。
+     * 淡入 120ms / 停留 2s / 淡出 160ms；FLAG_NOT_TOUCHABLE → 不拦点击，下面纸面照常能操作。
+     */
+    private void showGlassHint(String text) {
+        if (isFinishing() || isDestroyed()) return;
+        dismissGlassHint(false);
+
+        TextView body = new TextView(this);
+        body.setText(text);
+        body.setTextSize(13f);
+        body.setTextColor(getColor(R.color.sp_accent));
+        body.setIncludeFontPadding(false);
+        body.setGravity(android.view.Gravity.CENTER);
+        body.setBackgroundResource(R.drawable.bg_sp_hint_bar);
+        body.setPadding(dp(16), dp(10), dp(16), dp(10));
+        body.setMaxWidth(getResources().getDisplayMetrics().widthPixels - dp(48));
+        body.setAlpha(0f);
+
+        PopupWindow popup = new PopupWindow(body,
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        popup.setBackgroundDrawable(null);
+        popup.setFocusable(false);
+        popup.setOutsideTouchable(false);
+        popup.setTouchable(false);
+        popup.setClippingEnabled(true);
+
+        int navBar = 0;
+        androidx.core.view.WindowInsetsCompat insets =
+                androidx.core.view.ViewCompat.getRootWindowInsets(getWindow().getDecorView());
+        if (insets != null) {
+            navBar = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom;
+        }
+        try {
+            popup.showAtLocation(getWindow().getDecorView(),
+                    android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL,
+                    0, navBar + dp(16));
+        } catch (RuntimeException e) {
+            Log.w("PdfViewer", "玻璃提示条无法显示: " + e.getMessage());
+            return;
+        }
+
+        glassHintPopup = popup;
+        body.animate().alpha(1f).setDuration(120).start();
+        glassHintDismissTask = () -> dismissGlassHint(true);
+        readingProgressHandler.postDelayed(glassHintDismissTask, 2000L);
+    }
+
+    private void dismissGlassHint(boolean animate) {
+        if (glassHintDismissTask != null) {
+            readingProgressHandler.removeCallbacks(glassHintDismissTask);
+            glassHintDismissTask = null;
+        }
+        final PopupWindow popup = glassHintPopup;
+        glassHintPopup = null;
+        if (popup == null || !popup.isShowing()) return;
+        if (!animate) {
+            try {
+                popup.dismiss();
+            } catch (RuntimeException ignored) {
+                // 窗口已随 Activity 消失
+            }
+            return;
+        }
+        View body = popup.getContentView();
+        body.animate().alpha(0f).setDuration(160).withEndAction(() -> {
+            try {
+                popup.dismiss();
+            } catch (RuntimeException ignored) {
+                // 同上
+            }
+        }).start();
+    }
+
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
@@ -3266,6 +3357,7 @@ public class PdfViewerActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        dismissGlassHint(false);
         saveCurrentReadingProgressImmediately();
         if (textSelectionActionMode != null) {
             textSelectionActionMode.finish();

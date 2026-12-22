@@ -101,6 +101,10 @@ public class PdfOverlayView extends View {
     private int cachedPageCount = -1;
     private float cachedSpacingPx = Float.NaN;
 
+    // v1.0.27 第 24 条：页与页之间那 3dp 缝的填充笔。
+    // 阅读区底色是白的，3dp 白缝叠在白页上等于没分页，给它刷一层浅天青才看得出断页。
+    private final Paint pageGapPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     public interface OnTextRequestListener {
         void onRequestText(int pageIndex, float pageX, float pageY);
     }
@@ -140,6 +144,9 @@ public class PdfOverlayView extends View {
         // 两个手柄始终分别向选区外侧偏移，而不是只在“距离不足”时临时展开。
         // 这样选区从 1 个字扩展到几个字时，手柄不会在阈值处突然吸回文字边缘。
         selectionHandleOutwardOffsetPx = dp(28f);
+
+        pageGapPaint.setStyle(Paint.Style.FILL);
+        pageGapPaint.setColor(context.getColor(com.nless.mypdf.R.color.sp_gap_fill));
     }
 
     public void setSearchHighlights(List<SearchHighlight> highlights) {
@@ -657,6 +664,8 @@ public class PdfOverlayView extends View {
         canvas.translate(pdfView.getCurrentXOffset(), pdfView.getCurrentYOffset());
         canvas.scale(pdfView.getZoom(), pdfView.getZoom());
 
+        drawPageGapFills(canvas);
+
         RectF resolvedSearchRect = new RectF();
         for (SearchHighlight highlight : searchHighlights) {
             if (!resolveSearchHighlightRect(highlight, resolvedSearchRect)) continue;
@@ -680,6 +689,58 @@ public class PdfOverlayView extends View {
         }
 
         canvas.restore();
+    }
+
+    /**
+     * v1.0.27 第 24 条：把页与页之间那 3dp 的缝刷成浅天青。
+     *
+     * <p>只染缝，不动 PDFView 的 spacing：按缓存的页面几何判断相邻两页之间是纵向还是横向留缝，
+     * 再沿缝隙画一条和页同宽（同高）的细条。页宽不一致、横屏、长图都不会蹭到页面本身。</p>
+     */
+    private void drawPageGapFills(Canvas canvas) {
+        if (pdfView == null) return;
+        float spacing = pdfView.getSpacingPx();
+        if (spacing <= 0.5f) return;
+        ensurePageGeometryCache();
+        int count = pageGeometryCache.size();
+        if (count < 2) return;
+
+        float zoom = pdfView.getZoom();
+        if (zoom <= 0f) zoom = 1f;
+        float visibleLeft = -pdfView.getCurrentXOffset() / zoom;
+        float visibleTop = -pdfView.getCurrentYOffset() / zoom;
+        float visibleRight = visibleLeft + getWidth() / zoom;
+        float visibleBottom = visibleTop + getHeight() / zoom;
+
+        for (int i = 0; i < count - 1; i++) {
+            PageGeometry current = pageGeometryCache.get(i);
+            PageGeometry next = pageGeometryCache.get(i + 1);
+            float currentBottom = current.top + current.height;
+            float currentRight = current.left + current.width;
+            float gapTop;
+            float gapLeft;
+            float gapBottom;
+            float gapRight;
+            if (next.top >= currentBottom - 0.5f) {
+                gapLeft = current.left;
+                gapTop = currentBottom;
+                gapRight = currentRight;
+                gapBottom = Math.max(currentBottom, next.top);
+            } else if (next.left >= currentRight - 0.5f) {
+                gapLeft = currentRight;
+                gapTop = current.top;
+                gapRight = Math.max(currentRight, next.left);
+                gapBottom = current.top + current.height;
+            } else {
+                continue;
+            }
+            // 几百页的文档每帧只画屏幕上真正露出那几条缝。
+            if (gapRight < visibleLeft || gapLeft > visibleRight
+                    || gapBottom < visibleTop || gapTop > visibleBottom) {
+                continue;
+            }
+            canvas.drawRect(gapLeft, gapTop, gapRight, gapBottom, pageGapPaint);
+        }
     }
 
     private void drawTextSelection(Canvas canvas) {

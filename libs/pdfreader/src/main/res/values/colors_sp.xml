@@ -20,6 +20,14 @@
 
     <!-- 主题色（取图标蓝） -->
     <color name="sp_accent">#1FA8E4</color>
+    <!--
+        v1.0.27：撤销/保存「没有可操作内容」那一档。
+        以前用 setColorFilter 现场压暗，真机上一处生效一处不生效（这两枚矢量一描一边混填），
+        改成独立一套淡色矢量按状态 setImageResource，色值放这里统一管。
+    -->
+    <color name="sp_accent_dim">#3D1FA8E4</color>
+    <!-- v1.0.27：PDF 页与页之间 3dp 缝的填充色（浅天青，叠在白纸上约 12%） -->
+    <color name="sp_gap_fill">#1F1FA8E4</color>
     <color name="sp_accent_text">#7FD3F5</color>
     <color name="sp_accent_soft">#1F1FA8E4</color>
     <color name="sp_accent_line">#731FA8E4</color>
