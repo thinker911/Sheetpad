@@ -61,4 +61,47 @@ class RobustBoundsTest {
     fun emptyDocumentReturnsNull() {
         assertEquals(null, CadDocument().robustContentBounds())
     }
+
+    /**
+     * v1.0.16：主体 + 远处图例簇 + 一个横跨千万单位的垃圾块参照。
+     * fitBounds 必须落在原点那一簇上，不能被远处图例或垃圾块带走。
+     */
+    @Test
+    fun focusBoundsPrefersMainCluster() {
+        val doc = CadDocument()
+        // 主体：400 条线铺在 16000 × 8000 内，贴着原点（跟真机那两份图一样，主体占多数）
+        for (i in 0 until 400) {
+            val x = -3000.0 + (i % 20) * 800.0
+            val y = -7800.0 + (i / 20) * 420.0
+            doc.entities.add(line(x, y, len = 300.0))
+        }
+        // 远处图例簇：300 条线挤在 x≈650 万
+        for (i in 0 until 300) {
+            val x = 6_500_000.0 + (i % 20) * 1200.0
+            val y = 2_900_000.0 + (i / 20) * 900.0
+            doc.entities.add(line(x, y, len = 400.0))
+        }
+        // 复制产生的垃圾块：外框横跨 1800 万单位
+        doc.entities.add(line(-1_800_000.0, -660_000.0, len = 18_000_000.0))
+
+        val b = requireNotNull(doc.focusBounds())
+        assertTrue("宽度应回到主体量级，实际 ${b.width}", b.width < 60_000.0)
+        assertTrue("中心应落在原点附近，实际 ${b.center.x}", b.center.x in -20_000.0..20_000.0)
+        assertTrue("上边界不能被 650 万那簇拉走，实际 ${b.maxX}", b.maxX < 100_000.0)
+    }
+
+    @Test
+    fun focusBoundsHandlesPlainDrawing() {
+        val doc = CadDocument()
+        for (i in 0 until 50) doc.entities.add(line(i * 100.0, i * 60.0))
+        val b = requireNotNull(doc.focusBounds())
+        val exact = requireNotNull(doc.contentBounds())
+        assertEquals(exact.minX, b.minX, 1.0)
+        assertEquals(exact.maxX, b.maxX, 1.0)
+    }
+
+    @Test
+    fun emptyDocumentHasNoFocusBounds() {
+        assertEquals(null, CadDocument().focusBounds())
+    }
 }

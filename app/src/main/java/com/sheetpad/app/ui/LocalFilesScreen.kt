@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,8 +39,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,18 +56,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sheetpad.app.R
 import com.sheetpad.app.data.FileKind
-import com.sheetpad.app.data.label
 import com.sheetpad.app.data.LocalScanner
+import com.sheetpad.app.data.label
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * 「本地文件」页（v1.0.15 重做导入入口）。
+ * 「本地文件」页（v1.0.16 按渲染稿重做）。
  *
- * 进页面就扫一遍全机，按 CAD / PDF / ZIP 三段分类，勾选后导入。
- * 不再用系统文件选择器：那边一次只能选一个目录，用户也不知道图在哪。
+ * 进页面先显示上次扫描的结果（进程级缓存），不再每次都从头扫一遍；
+ * 想刷新点右上「重新扫描」。按 CAD / PDF / ZIP 分段，勾选后导入。
  */
 @Composable
 fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
@@ -68,9 +76,10 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
     val scope = rememberCoroutineScope()
 
     var tab by remember { mutableIntStateOf(0) }          // 0 CAD / 1 PDF / 2 ZIP
-    var scanning by remember { mutableStateOf(true) }
-    var found by remember { mutableStateOf<List<LocalScanner.Found>>(emptyList()) }
-    var scanned by remember { mutableIntStateOf(0) }
+    val cached = remember { LocalScanner.cache }
+    var scanning by remember { mutableStateOf(cached == null) }
+    var found by remember { mutableStateOf(cached ?: emptyList()) }
+    var scanned by remember { mutableIntStateOf(cached?.size ?: 0) }
     var denied by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -78,6 +87,7 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
     val shown = remember(found, tab) { found.filter { it.kind == tabs[tab] } }
 
     fun rescan() {
+        if (scanning) return
         scanning = true
         denied = false
         scanned = 0
@@ -89,10 +99,15 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
             }
             found = LocalScanner.scan { scanned = it }
             scanning = false
+            // 扫完把已经不在机器上的勾选清掉，免得导入时报"文件不存在"
+            val alive = found.mapTo(HashSet()) { it.path }
+            selected = selected.filter { it in alive }.toSet()
         }
     }
 
-    LaunchedEffect(Unit) { rescan() }
+    LaunchedEffect(Unit) {
+        if (LocalScanner.cache == null) rescan()
+    }
     BackHandler { onDismiss() }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -103,11 +118,11 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // 顶栏：返回 / 标题 / 全选（两态）
+            // 顶栏：返回 / 标题 / 全选（两态）。三者共用同一条竖直中轴，标题不再往下坠。
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .height(52.dp)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -117,7 +132,8 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = Palette.text,
-                    modifier = Modifier.padding(start = 6.dp)
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier.padding(start = 4.dp)
                 )
                 Spacer(Modifier.weight(1f))
                 val allSelected = shown.isNotEmpty() && shown.all { it.path in selected }
@@ -134,7 +150,7 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                 "自动扫描本机的 CAD / PDF / 压缩包",
                 fontSize = 12.sp,
                 color = Palette.sub,
-                modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 12.dp)
+                modifier = Modifier.padding(start = 20.dp, top = 6.dp, bottom = 12.dp)
             )
 
             // 分段：CAD / PDF / ZIP
@@ -153,20 +169,25 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                when {
-                    scanning -> if (scanned > 0) "正在扫描…已找到 $scanned 个" else "正在扫描…"
-                    denied -> "还没拿到文件读取权限"
-                    else -> "共发现 ${found.count { it.kind == tabs[tab] }} 个文件"
-                },
-                fontSize = 12.sp,
-                color = Palette.sub,
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
-
-            Spacer(Modifier.height(8.dp))
+            // 计数行 + 重新扫描（右端）
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    when {
+                        denied -> "还没拿到文件读取权限"
+                        scanning -> if (scanned > 0) "正在扫描…已找到 $scanned 个" else "正在扫描…"
+                        else -> "共发现 ${shown.size} 个文件"
+                    },
+                    fontSize = 12.sp,
+                    color = Palette.sub
+                )
+                Spacer(Modifier.weight(1f))
+                RescanButton(busy = scanning, onClick = { rescan() })
+            }
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 if (denied) {
@@ -273,32 +294,89 @@ private fun PermissionHint(modifier: Modifier = Modifier, onOpenSettings: () -> 
     }
 }
 
+/**
+ * 全选（两态）：跟首页左上角同一枚图标——圆底里一笔勾 + 右下短横。
+ *
+ * 未全选：半透明白圆底 + 45% 白符号；全部勾满：天青实心圆 + 墨蓝符号。
+ * 几何直接抄 `ic_check_none.xml`（24 视口），保证和首页是同一个图形。
+ */
 @Composable
 private fun SelectAllButton(all: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .size(44.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        // 两态：默认白色线性框 + 虚线间隔；全部勾满后整体变主题天青
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            listOf(0, 1).forEach { column ->
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    repeat(3) {
-                        Box(
-                            Modifier
-                                .size(5.dp)
-                                .background(
-                                    if (all) Palette.accent else Palette.text,
-                                    RoundedCornerShape(1.dp)
-                                )
-                        )
-                    }
-                }
+        Canvas(Modifier.size(40.dp)) {
+            drawCircle(
+                color = if (all) Palette.accent else Color(0x17FFFFFF),
+                radius = size.minDimension / 2f
+            )
+            val k = (size.minDimension * 0.56f) / 24f
+            val dx = (size.width - 24f * k) / 2f
+            val dy = (size.height - 24f * k) / 2f
+            val path = Path().apply {
+                moveTo(dx + 3f * k, dy + 12.4f * k)
+                lineTo(dx + 6.6f * k, dy + 16f * k)
+                lineTo(dx + 13.8f * k, dy + 7.6f * k)
+                moveTo(dx + 12.6f * k, dy + 17f * k)
+                lineTo(dx + 21f * k, dy + 17f * k)
             }
+            drawPath(
+                path = path,
+                color = if (all) Color(0xFF062A25) else Color(0x80FFFFFF),
+                style = Stroke(
+                    width = 2.2f * k,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
         }
+    }
+}
+
+/** 「重新扫描」小胶囊：点了才全量重扫，扫描中显示进度点 */
+@Composable
+private fun RescanButton(busy: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .border(BorderStroke(1.2.dp, Palette.accentLine), RoundedCornerShape(15.dp))
+            .clickable(enabled = !busy, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Canvas(Modifier.size(13.dp)) {
+            val r = size.minDimension / 2f
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round)
+            // 一圈缺口弧 + 箭头，够读出"刷新"的意思
+            drawArc(
+                color = if (busy) Palette.sub else Palette.accent,
+                startAngle = 60f,
+                sweepAngle = 260f,
+                useCenter = false,
+                topLeft = Offset(c.x - r + 1f, c.y - r + 1f),
+                size = androidx.compose.ui.geometry.Size((r - 1f) * 2f, (r - 1f) * 2f),
+                style = stroke
+            )
+            val p = Path().apply {
+                moveTo(c.x + r * 0.62f, c.y - r * 0.86f)
+                lineTo(c.x + r * 1.16f, c.y - r * 0.62f)
+                lineTo(c.x + r * 0.44f, c.y - r * 0.22f)
+            }
+            drawPath(p, color = if (busy) Palette.sub else Palette.accent, style = stroke)
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            if (busy) "扫描中…" else "重新扫描",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (busy) Palette.sub else Palette.accent
+        )
     }
 }
 
@@ -329,10 +407,13 @@ private fun FileRow(file: LocalScanner.Found, checked: Boolean, onClick: () -> U
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = 16.dp, vertical = 5.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Palette.card)
-            .border(BorderStroke(1.dp, if (checked) Palette.accentLine else Palette.line), RoundedCornerShape(14.dp))
+            .background(if (checked) Palette.accentSoft else Palette.card)
+            .border(
+                BorderStroke(1.5.dp, if (checked) Palette.accentLine else Palette.line),
+                RoundedCornerShape(14.dp)
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -355,30 +436,41 @@ private fun FileRow(file: LocalScanner.Found, checked: Boolean, onClick: () -> U
             Text(
                 file.name,
                 fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
                 color = Palette.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 "${humanSize(file.size)}   $time",
                 fontSize = 12.sp,
                 color = Palette.sub
             )
         }
-        Box(
-            Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(if (checked) Palette.accent else Color.Transparent)
-                .border(
-                    BorderStroke(1.5.dp, if (checked) Palette.accent else Color(0x4DFFFFFF)),
-                    CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
+        // 勾选：选中是实心天青圆 + 白勾，未选是半透明白细环（跟首页列表同一套）
+        Canvas(Modifier.size(22.dp)) {
+            val r = size.minDimension / 2f
+            val c = Offset(size.width / 2f, size.height / 2f)
             if (checked) {
-                Text("✓", fontSize = 13.sp, color = Color(0xFF04222E), fontWeight = FontWeight.Bold)
+                drawCircle(color = Palette.accent, radius = r)
+                val k = size.minDimension / 24f
+                val p = Path().apply {
+                    moveTo(c.x - 5.4f * k, c.y + 0.2f * k)
+                    lineTo(c.x - 1.6f * k, c.y + 4f * k)
+                    lineTo(c.x + 5.6f * k, c.y - 4.2f * k)
+                }
+                drawPath(
+                    p,
+                    color = Color.White,
+                    style = Stroke(width = 2.3f * k, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            } else {
+                drawCircle(
+                    color = Color(0x4DFFFFFF),
+                    radius = r - 1.5f,
+                    style = Stroke(width = 1.5.dp.toPx())
+                )
             }
         }
     }

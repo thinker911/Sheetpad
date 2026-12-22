@@ -22,6 +22,10 @@ import java.util.Locale
  * 1. 只在 IO 线程跑，并且带深度上限与目录黑名单（Android/data、obb、缓存目录），
  *    几十万个文件的机器上不能在主线程上数文件名；
  * 2. 扫不到就返回空列表，由界面给出"去设置里开权限"的出口，不在这里弹窗。
+ *
+ * v1.0.16：① 结果做进程级缓存，进页面先显示上次结果，只有点「重新扫描」才全量重扫；
+ * ② 放开 Android/media（微信、浏览器下载的压缩包八成在那儿），只跳 Android/data 与 obb；
+ * ③ 不再按目录名跳 temp/tmp，某些相机的原图就存在这种目录里。
  */
 object LocalScanner {
 
@@ -39,10 +43,32 @@ object LocalScanner {
     /** 最多收多少个：再多也没人勾，反而拖慢列表 */
     private const val MAX_FILES = 3000
 
+    /**
+     * 按目录名直接跳过的黑名单。
+     *
+     * 注意这里**不含** Android / media / temp / tmp：v1.0.15 把它们一起跳了，
+     * 结果微信、浏览器、相机落在 Android/media 或 temp 里的文件全扫不到。
+     */
     private val SKIP_DIRS = setOf(
-        "Android", "android", "obb", "LOST.DIR", ".thumbnails", ".trash",
-        "cache", "Cache", "temp", "tmp", ".cache"
+        "LOST.DIR", ".thumbnails", ".trash", ".cache", ".temp", "obb"
     )
+
+    /** Android 目录下只跳这两个：一个是别的 App 的私有数据，一个是应用扩展包 */
+    private val SKIP_IN_ANDROID = setOf("data", "obb")
+
+    /** 进程级缓存：进页面先显示上次结果，避免每次都等十几秒 */
+    @Volatile
+    var cache: List<Found>? = null
+        private set
+
+    @Volatile
+    var cacheAt: Long = 0L
+        private set
+
+    fun invalidate() {
+        cache = null
+        cacheAt = 0L
+    }
 
     /**
      * 有没有扫描所需权限。
@@ -68,13 +94,15 @@ object LocalScanner {
             if (list.any { it.absolutePath == dir.absolutePath }) return
             list.add(dir)
         }
-        add(Environment.getExternalStorageDirectory())
+        val ext = Environment.getExternalStorageDirectory()
+        add(ext)
         runCatching {
-            val dirs = Environment.getExternalStorageDirectory().listFiles().orEmpty()
-            dirs.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" }
+            ext.listFiles().orEmpty()
+                .filter { it.isDirectory && !it.name.startsWith(".") }
                 .forEach { add(it) }
         }
-        // App 自己的外部目录（部分 ROM 上文件先落在 Download）
+        // 微信/QQ/浏览器下载的图纸常在 Android/media/<包名> 里
+        add(File(ext, "Android"))
         add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
         add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS))
         return list
@@ -82,6 +110,8 @@ object LocalScanner {
 
     /**
      * 扫一遍。onCount 会随着扫到的数量增长被调用，界面用它刷"已扫到 N 个"。
+     *
+     * 结果同时写进 [cache]，下次进页面直接拿来显示。
      */
     suspend fun scan(onCount: (Int) -> Unit = {}): List<Found> = withContext(Dispatchers.IO) {
         val out = ArrayList<Found>()
@@ -92,12 +122,14 @@ object LocalScanner {
         while (queue.isNotEmpty() && out.size < MAX_FILES) {
             val (dir, depth) = queue.removeFirst()
             val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            val inAndroid = dir.name.equals("Android", ignoreCase = true)
             for (child in children) {
                 if (out.size >= MAX_FILES) break
                 if (child.name.startsWith(".")) continue
                 if (child.isDirectory) {
                     if (depth + 1 > MAX_DEPTH) continue
                     if (child.name in SKIP_DIRS) continue
+                    if (inAndroid && child.name.lowercase(Locale.ROOT) in SKIP_IN_ANDROID) continue
                     queue.add(child to depth + 1)
                     continue
                 }
@@ -112,6 +144,8 @@ object LocalScanner {
         }
         // 新的在前：刚收到的图纸基本就是用户要找的那张
         out.sortWith(compareByDescending<Found> { it.modified }.thenBy { it.name })
+        cache = out
+        cacheAt = System.currentTimeMillis()
         onCount(out.size)
         out
     }

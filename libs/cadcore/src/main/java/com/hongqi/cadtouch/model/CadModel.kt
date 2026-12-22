@@ -427,6 +427,8 @@ class CadDocument(
      * 退回密集区，免得为了那一根线把整张图缩成一粒。
      */
     fun fitBounds(): Bounds? {
+        val focus = focusBounds()
+        if (focus != null) return focus
         val dense = robustContentBounds() ?: return null
         val full = contentBounds() ?: return dense
         val dw = max(dense.maxX - dense.minX, 1e-9)
@@ -435,6 +437,101 @@ class CadDocument(
         val fh = full.maxY - full.minY
         return if (fw <= dw * 3.0 && fh <= dh * 3.0) full else dense
     }
+
+    /**
+     * 「主体簇」包围盒（v1.0.16 起 fitBounds 用它）。
+     *
+     * 真实施工图里除了离群点，还有整片"远在图纸之外"的内容：2026 年这两份天正图纸都在
+     * 原点附近画平面（约 87% 的图元），又把几百个设备图例块摆到 x≈650 万的地方；
+     * 另外还有几处复制产生的垃圾块，单个块参照的外框就横跨 1800 万单位。
+     * 按全体并集会被这批东西把图缩成一粒；只按"中心距中位数 + 2R"又会因为图元体量差
+     * 三个数量级（大量亚单位小图元 + 上万单位的主线）而只圈到一小块密集区。
+     *
+     * 做法：从"离中心最近的一簇"开始，半径 ×1.6 逐步放大，每一步取半径内图元的并集；
+     * 一旦并集对角线跳到"上一步 3 倍"且已经超过全图对角线的 2%，说明刚吞进远处那一簇，
+     * 停在上一步。最后用这个结果做 3 轮收缩：只保留完全落在框内、且体量不超过
+     * 框对角线 3 倍的图元重算，把框边缘的零星离群点甩掉。
+     *
+     * 用两份真实图纸（39MB 保利 / 20MB 首开）和合成用例验证过：分别得到
+     * 17,056×18,433 与 14,282×18,427；远处 x≈650 万那一簇和跨 1800 万的垃圾块都被排除。
+     */
+    fun focusBounds(): Bounds? {
+        val all = ArrayList<Bounds>(entities.size)
+        val keep = layoutMask
+        for ((i, e) in entities.withIndex()) {
+            if (keep != null && !keep.getOrElse(i) { false }) continue
+            val b = Geo.boundsOf(e) ?: continue
+            if (!b.minX.isFinite() || !b.minY.isFinite() || !b.maxX.isFinite() || !b.maxY.isFinite()) continue
+            all.add(b)
+        }
+        if (all.isEmpty()) return null
+        if (all.size <= 8) return all.reduce { a, b -> a.union(b) }
+
+        val full = all.reduce { a, b -> a.union(b) }
+        val fullDiag = spanOf(full)
+        if (!(fullDiag > 0.0) || !fullDiag.isFinite()) return full
+
+        val cx = DoubleArray(all.size) { (all[it].minX + all[it].maxX) / 2.0 }
+        val cy = DoubleArray(all.size) { (all[it].minY + all[it].maxY) / 2.0 }
+        val mx = median(cx)
+        val my = median(cy)
+        val dist = DoubleArray(all.size) {
+            val dx = cx[it] - mx
+            val dy = cy[it] - my
+            kotlin.math.sqrt(dx * dx + dy * dy)
+        }
+        // 允许"涨一点点"的底噪：小尺度下正常放大也会翻倍，不能一翻倍就当爆炸
+        val floorDiag = fullDiag * 0.02
+        var limit = max(dist.min(), 1e-6)
+
+        var best: Bounds? = null
+        var bestDiag = 0.0
+        var guard = 0
+        while (guard < 80) {
+            guard++
+            var acc: Bounds? = null
+            var kept = 0
+            for (i in all.indices) {
+                if (dist[i] > limit) continue
+                acc = acc?.union(all[i]) ?: all[i]
+                kept++
+            }
+            if (acc != null) {
+                val diag = spanOf(acc)
+                if (best != null && diag > max(bestDiag * 3.0, floorDiag)) break
+                best = acc
+                bestDiag = diag
+                if (kept >= all.size) break
+            }
+            limit *= 1.6
+            if (limit > fullDiag * 10.0) break
+        }
+        var result = best ?: full
+
+        // 收缩：框外/框角上的零星图元、以及体量离谱的垃圾块参照都剔掉再算一次
+        repeat(3) {
+            val margin = max(spanOf(result) * 0.05, 1e-6)
+            val cap = spanOf(result) * 3.0
+            val loX = result.minX - margin
+            val loY = result.minY - margin
+            val hiX = result.maxX + margin
+            val hiY = result.maxY + margin
+            var acc: Bounds? = null
+            var kept = 0
+            for (b in all) {
+                if (b.minX < loX || b.minY < loY || b.maxX > hiX || b.maxY > hiY) continue
+                if (spanOf(b) > cap) continue
+                acc = acc?.union(b) ?: b
+                kept++
+            }
+            if (acc == null || kept < 8) return@repeat
+            result = acc
+        }
+        return result
+    }
+
+    private fun spanOf(b: Bounds): Double =
+        kotlin.math.hypot(b.maxX - b.minX, b.maxY - b.minY)
 
     fun contentBounds(): Bounds? {
         var b: Bounds? = null

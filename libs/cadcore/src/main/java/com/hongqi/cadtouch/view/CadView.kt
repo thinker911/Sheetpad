@@ -246,6 +246,7 @@ class CadView @JvmOverloads constructor(
         spatial = null
         spatialFor = null
         spatialRevision = -1
+        junkSpanValid = false
         renderer.invalidate()
         undoStack.clear()
         redoStack.clear()
@@ -279,6 +280,7 @@ class CadView @JvmOverloads constructor(
         val d = doc ?: return
         activeLayoutName = name
         d.applyLayout(name)
+        junkSpanValid = false
         dropGestureSnapshot()
         maskLookup = null
         maskRef = null
@@ -388,7 +390,14 @@ class CadView @JvmOverloads constructor(
         gestureBitmap = null
         // 两张大位图都放得下才做淡出（屏幕太大就别为了这点顺滑吃内存）
         val bytes = width.toLong() * height.toLong() * 4
-        if (snap.width == width && snap.height == height && bytes * 2 <= 24L * 1024 * 1024) {
+        // v1.0.16：淡出只留给纯平移。缩放时两帧的几何位置差不到一像素，
+        // 旧画面压在新画面上会互相对不上，用户看到的是"缩小时发抖、位置还变了"；
+        // 缩放干脆直接换帧，抖动反而没了。
+        val zoomChanged = abs(scale / snapScale - 1.0) > 0.004
+        val panned = abs(offsetX - snapOffsetX) > 0.5f || abs(offsetY - snapOffsetY) > 0.5f
+        if (!zoomChanged && panned &&
+            snap.width == width && snap.height == height && bytes * 2 <= 24L * 1024 * 1024
+        ) {
             val fade = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
                 .getOrNull()
             if (fade != null) {
@@ -483,7 +492,9 @@ class CadView @JvmOverloads constructor(
 
         val d = doc
         if (d != null) {
+            ensureJunkSpan(d)
             textBuffer.clear()
+            textCells.clear()
             canvas.save()
             canvas.translate(offsetX, offsetY)
             canvas.scale(scale.toFloat(), -scale.toFloat())
@@ -621,6 +632,15 @@ class CadView @JvmOverloads constructor(
 
     private val textBuffer = ArrayList<TextDraw>(256)
 
+    /**
+     * 文字去重的像素格（v1.0.16）。
+     *
+     * 老做法是"超过 5000 条就只收 ≥6px 的大字"，结果整页缩小时小字被整批丢掉，
+     * 用户看到的是"表格里有字框却没字"。改成按屏幕 4px 网格去重：
+     * 同一格里挤着的多条文字本来也读不出来，只留第一条。
+     */
+    private val textCells = HashSet<Long>(8192)
+
     /** 模型空间子集：布局页把模型按视口比例投影进图纸时用 */
     private var modelList: List<CadEntity>? = null
     private var modelIndex: SpatialIndex? = null
@@ -645,6 +665,38 @@ class CadView @JvmOverloads constructor(
     }
 
     private val groupMatrix = android.graphics.Matrix()
+
+    /**
+     * 视图外框的对角线长度（图纸单位）。
+     *
+     * v1.0.16：用来剔"体量离谱"的图元。真实施工图里常混着复制出来的垃圾块参照，
+     * 单个块的外框就横跨上千万单位，它们的边线会横穿整个屏幕——用户看到的"扇形长线"。
+     * 这类东西既不该参与适应屏幕，也不该画出来。
+     */
+    private fun spanOf(b: Bounds): Double = kotlin.math.hypot(b.maxX - b.minX, b.maxY - b.minY)
+
+    /** 外框体量超过整张图主体对角线的这么多倍，就按垃圾几何处理 */
+    private val junkSpanFactor = 8.0
+
+    /**
+     * 判垃圾的体量阈值：整张图主体对角线 × 8，文档/布局变化后重算一次。
+     *
+     * 不能拿当前视图对角线当尺子：放大到局部时，一条正常的长边线也会超过 8 倍视图，
+     * 于是画面越放大越"缺线"。阈值必须与缩放无关。
+     */
+    private var junkSpan = 0.0
+    private var junkSpanValid = false
+
+    private fun ensureJunkSpan(d: CadDocument): Double {
+        if (junkSpanValid) return junkSpan
+        val b = d.fitBounds() ?: d.contentBounds()
+        val diag = if (b == null) 0.0 else spanOf(b)
+        junkSpan = if (diag > 0 && diag.isFinite()) diag * junkSpanFactor else 0.0
+        junkSpanValid = true
+        return junkSpan
+    }
+
+    private fun isJunkSpan(b: Bounds): Boolean = junkSpan > 0.0 && spanOf(b) > junkSpan
 
     private fun worldViewBounds(): Bounds {
         val vr = visibleWorldRect()
@@ -698,6 +750,8 @@ class CadView @JvmOverloads constructor(
             if (applyLayoutMask && !allowed(d, e)) return
             val layer = d.layerOf(e.layer)
             if (!layer.visible) return
+            // 体量离谱的垃圾几何不画（v1.0.16）：它们的边线会横穿整个屏幕
+            if (b != null && isJunkSpan(b)) return
             // 亚像素剔除：整条图元在屏幕上不到 0.7px，画了也只是一粒灰，直接跳过
             if (b != null && e !is TextEntity && e !is PointEntity) {
                 val wpx = (b.maxX - b.minX) * unit
@@ -711,10 +765,16 @@ class CadView @JvmOverloads constructor(
                     // 门槛从 4px 降到 2.2px：A1 表格里的 2.5mm 字，整页适应屏幕时只有 3px 出头，
                     // 老门槛把它们全丢了（用户反馈"表格里文字不显示"就是这个）。
                     // 数量上按字号取舍：先保证大字的可读性，超过上限就只收 ≥6px 的
-                    if (sizePx >= 2.2f && sizePx <= 4000f &&
-                        (textBuffer.size < 5000 || sizePx >= 6f) && textBuffer.size < 12000
-                    ) {
+                    // v1.0.16：门槛 2.2px → 1.2px（整页适应时 2.5mm 的字只有 3px 出头，
+                    // 再被 2.2px 卡一刀就只剩零星几个了）；上限仍是 12000，超了按像素格去重
+                    if (sizePx >= 1.2f && sizePx <= 4000f && textBuffer.size < 12000) {
                         val wp = toWorld.apply(e.position)
+                        val cellX = (worldToScreenX(wp.x) / 4f).toInt()
+                        val cellY = (worldToScreenY(wp.y) / 4f).toInt()
+                        val sizeBucket = (sizePx * 0.5f).toInt()
+                        val cellKey = (cellX.toLong() shl 40) xor
+                            ((cellY.toLong() and 0xFFFFF) shl 20) xor sizeBucket.toLong()
+                        if (!textCells.add(cellKey)) return
                         textBuffer.add(
                             TextDraw(
                                 e, wp.x, wp.y,
@@ -786,6 +846,9 @@ class CadView @JvmOverloads constructor(
         val blockBounds = visual.block.bounds ?: return
         val toWorld = toWorldParent.compose(ins.matrix)
         val worldBox = toWorld.mapBounds(blockBounds)
+        // v1.0.16：垃圾块参照（外框横跨上千万单位）直接跳过，
+        // 否则它的边线会把整个屏幕划成一把扇子（用户反馈的"扇形长线"）
+        if (isJunkSpan(worldBox)) return
         val fully = worldBox.minX >= worldView.minX && worldBox.maxX <= worldView.maxX &&
             worldBox.minY >= worldView.minY && worldBox.maxY <= worldView.maxY
         drawGroup(
