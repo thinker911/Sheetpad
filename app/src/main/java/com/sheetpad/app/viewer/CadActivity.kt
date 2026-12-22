@@ -107,6 +107,8 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
     var activeLayout by remember { mutableStateOf<String?>(null) }
     var layerRows by remember { mutableStateOf<List<CadLayer>>(emptyList()) }
     var note by remember { mutableStateOf<String?>(null) }
+    // 长告警（例如天正对象缺失）挂在图层/布局面板底部，不抢提示条的位置
+    var warnText by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(path) {
         val file = File(path)
@@ -140,6 +142,13 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                 is CadFileIo.OpenResult.Drawing -> {
                     doc = opened.doc
                     status = "${opened.doc.entities.size} 个图形 · ${opened.doc.sourceFormat}"
+                    // v1.0.33：把解析告警里最要紧的一条回显出来（原来攒了 warnings 但一条都没给用户看）。
+                    // 这份图最典型的是"含天正自定义对象、没有代理图形"——平面图成片消失就是这么来的，
+                    // 不说明白用户只会以为是我们少画了。告警本身很长，提示条只放前半句。
+                    opened.warnings.firstOrNull { it.contains("天正") }?.let { w ->
+                        note = "图里有天正自定义对象，平面图需另存 DXF 才能显示"
+                        warnText = w
+                    }
                     progress = null
                     if (sha != null) {
                         withContext(Dispatchers.IO) { cache.save(sha, opened.doc) }
@@ -296,6 +305,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                 )
 
                 2 -> LayoutPanel(
+                    warning = warnText,
                     rows = loaded.layouts.map { it.name to it.entityCount },
                     current = activeLayout ?: loaded.layouts.firstOrNull()?.name ?: "模型空间",
                     onPick = { layoutName ->
@@ -505,6 +515,7 @@ private fun BoxScope.LayerPanel(
 private fun BoxScope.LayoutPanel(
     rows: List<Pair<String, Int>>,
     current: String,
+    warning: String? = null,
     onPick: (String) -> Unit
 ) {
     val names = rows
@@ -572,6 +583,16 @@ private fun BoxScope.LayoutPanel(
             color = Palette.sub,
             modifier = Modifier.padding(start = 12.dp, top = 6.dp)
         )
+        // v1.0.33：文件级告警挂在这里（天正对象缺失等），比一闪而过的提示条更有用
+        if (!warning.isNullOrBlank()) {
+            Text(
+                warning,
+                fontSize = 10.sp,
+                color = Color(0xFFFFB74D),
+                lineHeight = 15.sp,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)
+            )
+        }
     }
 }
 

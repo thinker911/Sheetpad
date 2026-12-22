@@ -133,9 +133,21 @@ class CadView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    /**
+     * v1.0.33：内置思源黑体（Noto Sans CJK SC 子集，SIL OFL）。
+     *
+     * 系统字体里缺的中文生僻字、◆□●○⊕ 这类符号原来被画成"豆腐块"（用户反馈"文字有方块"），
+     * 而且各家 ROM 的默认中文字宽字形各不相同，同一张图在小米/华为上排版能差一截。
+     * 内置一份后：字形稳定、符号齐全。字体缺失时安静回落到系统字体。
+     */
+    private val textTypeface: android.graphics.Typeface? = runCatching {
+        android.graphics.Typeface.createFromAsset(context.assets, "fonts/NotoSansCJKsc-Regular.subset.ttf")
+    }.getOrNull()
+
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
+        textTypeface?.let { typeface = it }
     }
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -788,7 +800,10 @@ class CadView @JvmOverloads constructor(
                     // 数量上按字号取舍：先保证大字的可读性，超过上限就只收 ≥6px 的
                     // v1.0.16：门槛 2.2px → 1.2px（整页适应时 2.5mm 的字只有 3px 出头，
                     // 再被 2.2px 卡一刀就只剩零星几个了）；上限仍是 12000，超了按像素格去重
-                    if (sizePx >= 1.2f && sizePx <= 4000f && textBuffer.size < 12000) {
+                    // v1.0.33：上限从 4000px 提到 200000px。
+                    // 原来放大到一定程度 sizePx 越过 4000，整页文字会集体消失（用户反馈"再放大就没了"）。
+                    // 真的要防的是 NaN / 无穷，不是"字大"。
+                    if (sizePx >= 1.2f && sizePx <= 200000f && textBuffer.size < 12000) {
                         val wp = toWorld.apply(e.position)
                         val cellX = (worldToScreenX(wp.x) / 4f).toInt()
                         val cellY = (worldToScreenY(wp.y) / 4f).toInt()

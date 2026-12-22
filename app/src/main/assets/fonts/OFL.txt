@@ -1,0 +1,9 @@
+本目录内置字体：Noto Sans CJK SC（子集），版权归 Google Inc. 所有，
+以 SIL Open Font License 1.1 授权，允许随应用一同分发（含商用与内嵌）。
+
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+完整许可全文：https://scripts.sil.org/OFL
+字体来源：https://github.com/googlefonts/noto-cjk
+
+Permitted: 使用、复制、合并、发布、分发、修改（含嵌入到软件中）。
+Condition: 字体本身不得单独售卖；修改后的版本不得使用保留字体名（"Noto"）。

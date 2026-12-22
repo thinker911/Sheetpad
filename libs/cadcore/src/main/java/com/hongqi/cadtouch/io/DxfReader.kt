@@ -130,6 +130,9 @@ class DxfReader {
     private val layoutByHandle = LinkedHashMap<String, String>()
     private val warnings = LinkedHashSet<String>()
 
+    /** CLASSES 里登记的天正/建筑自定义类（TCH_WALL 等），只用于提示，不参与绘制 */
+    private val customClasses = LinkedHashSet<String>()
+
     /** 没有块引用、无法还原的表格数量（只用于诊断提示） */
     private var tablesWithoutBlock = 0
 
@@ -188,6 +191,10 @@ class DxfReader {
                 "ENTITIES" -> readEntities(cur, doc)
                 // OBJECTS 只挑 LAYOUT 读：布局名 + 它指向的图纸空间块记录句柄
                 "OBJECTS" -> readObjects(cur)
+                // v1.0.33：CLASSES 里是天正/其它插件的自定义对象类名（TCH_WALL、TCH_OPENING…）。
+                // 这些类的实体 LibreDWG 直接丢，转出来的 DXF 里连代理图形都没有——平面图就是
+                // 这么"整片消失"的。至少要告诉用户为什么，别让人以为是我们少画了。
+                "CLASSES" -> readClasses(cur)
                 else -> skipSection(cur)
             }
         }
@@ -197,6 +204,13 @@ class DxfReader {
         doc.ensureLayerRefs()
         if (!doc.layers.containsKey("0")) doc.layers["0"] = CadLayer("0")
         buildLayouts(doc)
+        if (customClasses.isNotEmpty()) {
+            warnings.add(
+                "这份图里有 ${customClasses.size} 类天正/建筑自定义对象（${customClasses.take(3).joinToString("、")}…），" +
+                    "它们没有随文件保存代理图形，解码库读不出形状——平面图里成片的墙线就是这些。" +
+                    "在电脑上用天正「图形导出」另存成 DXF 后再打开就能看到。"
+            )
+        }
         onProgress?.invoke(100)
         return doc
     }
@@ -1037,6 +1051,33 @@ class DxfReader {
             else -> {
                 if (type !in SILENT_TYPES) warnings.add("跳过不支持图元：$type")
                 emptyList()
+            }
+        }
+    }
+
+    /** 记下 CLASSES 里的自定义类名（只关心天正/建筑系那批），用于给出"为什么看不到"的提示 */
+    private fun readClasses(cur: Cursor) {
+        while (true) {
+            val g = cur.next() ?: return
+            if (g.code == 0 && g.value == "ENDSEC") return
+            if (g.code == 0 && g.value == "CLASS") {
+                // CLASS 记录里 1 号组码是类名
+                while (true) {
+                    val x = cur.next() ?: return
+                    if (x.code == 0) {
+                        if (x.value == "CLASS" || x.value == "ENDSEC") {
+                            if (x.value == "ENDSEC") return
+                            break
+                        }
+                        break
+                    }
+                    if (x.code == 1) {
+                        val cn = x.value.trim()
+                        if (cn.startsWith("TCH_") || cn.startsWith("AEC_") ||
+                            cn.startsWith("WALL") || cn == "TCH_KERNAL"
+                        ) customClasses.add(cn)
+                    }
+                }
             }
         }
     }
