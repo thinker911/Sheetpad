@@ -529,15 +529,15 @@ public class PdfViewerActivity extends AppCompatActivity {
 
         tvStyleBold.setOnClickListener(v -> {
             isTextBold = !isTextBold;
-            tvStyleBold.setTextColor(isTextBold ? android.graphics.Color.parseColor("#7FD3F5") : android.graphics.Color.parseColor("#7C8A92"));
+            tvStyleBold.setTextColor(isTextBold ? android.graphics.Color.parseColor("#0B6E9E") : android.graphics.Color.parseColor("#5C6B75"));
         });
         tvStyleItalic.setOnClickListener(v -> {
             isTextItalic = !isTextItalic;
-            tvStyleItalic.setTextColor(isTextItalic ? android.graphics.Color.parseColor("#7FD3F5") : android.graphics.Color.parseColor("#7C8A92"));
+            tvStyleItalic.setTextColor(isTextItalic ? android.graphics.Color.parseColor("#0B6E9E") : android.graphics.Color.parseColor("#5C6B75"));
         });
         tvStyleUnderline.setOnClickListener(v -> {
             isTextUnderline = !isTextUnderline;
-            tvStyleUnderline.setTextColor(isTextUnderline ? android.graphics.Color.parseColor("#7FD3F5") : android.graphics.Color.parseColor("#7C8A92"));
+            tvStyleUnderline.setTextColor(isTextUnderline ? android.graphics.Color.parseColor("#0B6E9E") : android.graphics.Color.parseColor("#5C6B75"));
         });
 
         seekDoodleSize.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1342,14 +1342,14 @@ public class PdfViewerActivity extends AppCompatActivity {
     }
 
     private void activateDoodleTool(TextView activeText, String toolName) {
-        tvPenTool.setTextColor(android.graphics.Color.parseColor("#E9EFF2"));
+        tvPenTool.setTextColor(android.graphics.Color.parseColor("#5C6B75"));
         tvPenTool.setTypeface(null, android.graphics.Typeface.NORMAL);
-        tvArrowTool.setTextColor(android.graphics.Color.parseColor("#E9EFF2"));
+        tvArrowTool.setTextColor(android.graphics.Color.parseColor("#5C6B75"));
         tvArrowTool.setTypeface(null, android.graphics.Typeface.NORMAL);
-        tvShapeTool.setTextColor(android.graphics.Color.parseColor("#E9EFF2"));
+        tvShapeTool.setTextColor(android.graphics.Color.parseColor("#5C6B75"));
         tvShapeTool.setTypeface(null, android.graphics.Typeface.NORMAL);
 
-        activeText.setTextColor(android.graphics.Color.parseColor("#7FD3F5"));
+        activeText.setTextColor(android.graphics.Color.parseColor("#0B6E9E"));
         activeText.setTypeface(null, android.graphics.Typeface.BOLD);
 
         currentActiveTool = toolName;

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -160,6 +161,8 @@ private fun ArchiveScreen(path: String, name: String, onBack: () -> Unit) {
                     }
                 }
                 LazyColumn(
+                    // v1.0.20：edge-to-edge 后列表底部要给手势条让位，否则最后一行被压住
+                    modifier = Modifier.navigationBarsPadding(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {

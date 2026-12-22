@@ -726,7 +726,7 @@
                     android:background="@drawable/bg_search_control"
                     android:gravity="center"
                     android:text="上一个"
-                    android:textColor="@color/sp_accent"
+                    android:textColor="@color/sp_accent_on_glass"
                     android:textSize="14sp"
                     android:textStyle="bold" />
 
@@ -750,7 +750,7 @@
                     android:background="@drawable/bg_search_control"
                     android:gravity="center"
                     android:text="下一个"
-                    android:textColor="@color/sp_accent"
+                    android:textColor="@color/sp_accent_on_glass"
                     android:textSize="14sp"
                     android:textStyle="bold" />
             </LinearLayout>

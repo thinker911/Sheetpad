@@ -9,9 +9,14 @@
         <item name="colorSecondaryVariant">#F57C00</item>
         <item name="colorOnSecondary">#000000</item>
 
-        <item name="android:statusBarColor">?attr/colorPrimaryVariant</item>
+        <!-- v1.0.20：targetSdk 36 强制 edge-to-edge 后系统忽略这两个色，还会自己压一层
+             约 50% 黑 scrim（实测 #07090A 叠在 #0E1418 上）。改成透明 + 白图标，
+             由页面自己的深色渐隐遮罩提供对比度。 -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
 
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 
     <style name="Theme.MyPDF.PdfOpenProxy" parent="Theme.MyPDF">

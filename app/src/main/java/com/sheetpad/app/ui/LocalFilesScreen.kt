@@ -144,6 +144,11 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
             android.view.ViewGroup.LayoutParams.MATCH_PARENT
         )
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        // 独立窗口同样要关掉系统对比度强制，否则状态栏/手势条又会被压成 #07090A
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false

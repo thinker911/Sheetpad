@@ -2,8 +2,9 @@
 <resources>
     <style name="Theme.Sheetpad" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0E1418</item>
-        <item name="android:statusBarColor">#0E1418</item>
-        <item name="android:navigationBarColor">#0E1418</item>
+        <!-- v1.0.20：edge-to-edge 由 MainActivity 的 enableEdgeToEdge 接管，这里留透明 -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>
