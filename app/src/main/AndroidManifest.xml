@@ -1,7 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 不申请任何存储权限：导入走 SAF，导出/分享走 FileProvider -->
+    <!-- v1.0.15：导入改成自己扫全机，需要读外部存储。
+         Android 11+ 普通读权限看不到别家目录，必须 MANAGE_EXTERNAL_STORAGE（侧载可用，
+         上架 Google Play 需走文件管理器豁免）；10 及以下用 READ_EXTERNAL_STORAGE。
+         导出/分享仍然走 FileProvider，不写用户目录。 -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <application
         android:name=".SheetpadApp"

@@ -609,10 +609,21 @@ class DxfReader {
 
         fun s(code: Int) = g.firstOrNull { it.code == code }?.value
 
+        /** 这个组码在记录里出现过没有（区分"没写"和"写了 0"） */
+        fun h(code: Int) = g.any { it.code == code }
+
+        /** 坐标合理性：上亿的坐标是解析错位的痕迹，画出来就是一根贯穿全图的长线 */
+        fun sane(x: Double, y: Double) = abs(x) < 1e10 && abs(y) < 1e10
+
         return when (type) {
-            "LINE" -> listOf(
-                LineEntity(byLayer, Point2(d(10), d(20)), Point2(d(11), d(21)), colorAci, handle)
-            )
+            // 起点/终点缺失时不许补 0：补出来的线全从世界原点射出去，画面上就是一片"扇形长线"
+            "LINE" -> {
+                if (!h(10) || !h(20) || !h(11) || !h(21)) emptyList()
+                else if (!sane(d(10), d(20)) || !sane(d(11), d(21))) emptyList()
+                else listOf(
+                    LineEntity(byLayer, Point2(d(10), d(20)), Point2(d(11), d(21)), colorAci, handle)
+                )
+            }
 
             "POINT" -> listOf(PointEntity(byLayer, Point2(d(10), d(20)), colorAci, handle))
 
@@ -673,8 +684,13 @@ class DxfReader {
             "TEXT" -> {
                 val content = s(1) ?: ""
                 val h = d(40, 2.5).let { if (it <= 0) 2.5 else it }
+                // 组码 41 是字宽因子（0.7/0.8 很常见），丢了字就比原图宽
+                val wf = d(41, 1.0).let { if (it in 0.05..10.0) it else 1.0 }
                 listOf(
-                    TextEntity(byLayer, Point2(d(10), d(20)), h, content, d(50), colorAci, handle)
+                    TextEntity(
+                        byLayer, Point2(d(10), d(20)), h, content, d(50), colorAci, handle,
+                        widthFactor = wf
+                    )
                 )
             }
 

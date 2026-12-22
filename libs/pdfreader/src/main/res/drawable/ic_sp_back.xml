@@ -1,7 +1,8 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
+    <!-- v1.0.15：图形本体用主题天青，不再是灰白细线 -->
     <path android:pathData="M15,4.5L7.5,12L15,19.5"
-        android:strokeColor="#E9EFF2" android:strokeWidth="2"
+        android:strokeColor="#1FA8E4" android:strokeWidth="2.4"
         android:strokeLineCap="round" android:strokeLineJoin="round" />
 </vector>

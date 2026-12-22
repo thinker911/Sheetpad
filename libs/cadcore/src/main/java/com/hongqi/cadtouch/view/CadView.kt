@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.os.SystemClock
 import android.graphics.Path
 import android.graphics.RectF
 import android.util.AttributeSet
@@ -293,7 +294,7 @@ class CadView @JvmOverloads constructor(
 
     fun fitToView() {
         val d = doc
-        val b = d?.robustContentBounds()
+        val b = d?.fitBounds()
         if (b == null || width == 0 || height == 0) {
             // 视图还没测量出来，等 onSizeChanged 再自适应
             scale = 1.0
@@ -374,17 +375,60 @@ class CadView @JvmOverloads constructor(
         snapOffsetY = offsetY
     }
 
+    /** 抬手瞬间的"贴纸"：把旧画面按最终变换拍成一张屏幕位图，再淡出，掩盖清晰度突变 */
+    private var fadeBitmap: Bitmap? = null
+    private var fadeStart = 0L
+
+    /** 淡出时长：一帧半左右，够遮掉清晰度突变，又不至于糊 */
+    private val FADE_MS = 120L
+
     /** 抬手/取消/换图：丢掉快照，下一帧重画高清 */
     private fun endGesture() {
-        if (gestureBitmap == null) return
-        // 快照可能就是复用的帧缓冲，这里只解引用，不 recycle
+        val snap = gestureBitmap ?: return
         gestureBitmap = null
+        // 两张大位图都放得下才做淡出（屏幕太大就别为了这点顺滑吃内存）
+        val bytes = width.toLong() * height.toLong() * 4
+        if (snap.width == width && snap.height == height && bytes * 2 <= 24L * 1024 * 1024) {
+            val fade = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+                .getOrNull()
+            if (fade != null) {
+                val k = (scale / snapScale).toFloat()
+                gestureMatrix.reset()
+                gestureMatrix.postTranslate(-snapOffsetX, -snapOffsetY)
+                gestureMatrix.postScale(k, k)
+                gestureMatrix.postTranslate(offsetX, offsetY)
+                Canvas(fade).drawBitmap(snap, gestureMatrix, gesturePaint)
+                dropFade()
+                fadeBitmap = fade
+                fadeStart = SystemClock.uptimeMillis()
+            }
+        }
         invalidate()
     }
 
+    private fun dropFade() {
+        fadeBitmap?.let { if (!it.isRecycled) it.recycle() }
+        fadeBitmap = null
+    }
+
+    /** 淡出尾巴（约 120ms）：新帧已经画好，旧画面压在上面按透明度退场 */
+    private fun drawFade(canvas: Canvas): Boolean {
+        val fade = fadeBitmap ?: return false
+        val elapsed = SystemClock.uptimeMillis() - fadeStart
+        if (elapsed >= FADE_MS || fade.isRecycled) {
+            dropFade()
+            return false
+        }
+        gesturePaint.alpha = (255 * (1f - elapsed.toFloat() / FADE_MS)).toInt().coerceIn(0, 255)
+        canvas.drawBitmap(fade, 0f, 0f, gesturePaint)
+        gesturePaint.alpha = 255
+        postInvalidateOnAnimation()
+        return true
+    }
+
     private fun dropGestureSnapshot() {
-        if (gestureBitmap == null) return
         gestureBitmap = null
+        dropFade()
     }
 
     // ------------------------------------------------------------ 绘制
@@ -430,6 +474,7 @@ class CadView @JvmOverloads constructor(
         }
         renderScene(Canvas(fb))
         canvas.drawBitmap(fb, 0f, 0f, null)
+        drawFade(canvas)
     }
 
     private fun renderScene(canvas: Canvas) {
@@ -570,7 +615,8 @@ class CadView @JvmOverloads constructor(
         val rotDeg: Float,
         val sizePx: Float,
         val color: Int,
-        val clip: Bounds?
+        val clip: Bounds?,
+        val widthFactor: Float
     )
 
     private val textBuffer = ArrayList<TextDraw>(256)
@@ -673,7 +719,12 @@ class CadView @JvmOverloads constructor(
                             TextDraw(
                                 e, wp.x, wp.y,
                                 (Math.toDegrees(toWorld.rotationRad) + e.rotation).toFloat(),
-                                sizePx, entityColor(e, layer), clipWorld
+                                sizePx, entityColor(e, layer), clipWorld,
+                                // 块被非等比缩放时，字宽也要跟着横向拉伸
+                                (e.widthFactor * run {
+                                    val sy = if (abs(toWorld.scaleY) > 1e-9) abs(toWorld.scaleY) else 1.0
+                                    abs(toWorld.scaleX) / sy
+                                }).toFloat().coerceIn(0.05f, 10f)
                             )
                         )
                     }
@@ -789,15 +840,27 @@ class CadView @JvmOverloads constructor(
             }
             textPaint.textSize = t.sizePx
             textPaint.color = t.color
-            if (abs(t.rotDeg) < 0.05f) {
-                // 正排文字占绝大多数（表格尤其），省掉一次 save/rotate/restore
-                canvas.drawText(t.text.text, cx, cy, textPaint)
-            } else {
+            // MTEXT 的 \P 已是换行：一行一画，别当一条长串画出去（那就是"文字太长、顶穿表框"）
+            val lines = t.text.lines
+            val lineStep = t.sizePx * 1.55f
+            val rotated = abs(t.rotDeg) >= 0.05f
+            if (rotated) {
                 canvas.save()
                 canvas.rotate(-t.rotDeg, cx, cy)
-                canvas.drawText(t.text.text, cx, cy, textPaint)
-                canvas.restore()
             }
+            for ((i, line) in lines.withIndex()) {
+                if (line.isEmpty()) continue
+                val ly = cy + i * lineStep
+                if (abs(t.widthFactor - 1f) > 0.01f) {
+                    canvas.save()
+                    canvas.scale(t.widthFactor, 1f, cx, ly)
+                    canvas.drawText(line, cx, ly, textPaint)
+                    canvas.restore()
+                } else {
+                    canvas.drawText(line, cx, ly, textPaint)
+                }
+            }
+            if (rotated) canvas.restore()
             if (clip != null) canvas.restore()
         }
     }

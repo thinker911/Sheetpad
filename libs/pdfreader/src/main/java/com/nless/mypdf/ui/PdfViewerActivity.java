@@ -86,13 +86,20 @@ public class PdfViewerActivity extends AppCompatActivity {
         if (hasFocus) enterImmersiveMode();
     }
 
+    /**
+     * v1.0.15：系统栏不再隐藏。
+     *
+     * 原来的做法是进页面就把状态栏/导航栏收起来，用户在浅色页面上完全看不到时间和电量。
+     * 现在统一为"常显"：状态栏一直留着，顶栏与底栏都压一层深色渐隐遮罩，所以系统栏图标
+     * 走白色（深色遮罩衬托），与页面底色无关都读得清。
+     */
     private void enterImmersiveMode() {
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         androidx.core.view.WindowInsetsControllerCompat controller =
                 androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        controller.setSystemBarsBehavior(
-                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+        controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+        controller.setAppearanceLightStatusBars(false);
+        controller.setAppearanceLightNavigationBars(false);
     }
 
     private void applyTopInsetPadding(android.view.View root) {
@@ -101,7 +108,10 @@ public class PdfViewerActivity extends AppCompatActivity {
             // 全屏且系统栏收起时 systemBars 仍会返回状态栏高度，叠加就会变成一条 92dp 的黑带。
             androidx.core.graphics.Insets cut = insets.getInsets(
                     androidx.core.view.WindowInsetsCompat.Type.displayCutout());
-            int top = cut.top;
+            // 系统栏常显后，顶栏要给状态栏让出高度（刘海高度取两者较大值）
+            androidx.core.graphics.Insets bars = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars());
+            int top = Math.max(cut.top, bars.top);
             if (topMenuLayout != null && topMenuLayout.getPaddingTop() != top) {
                 topMenuLayout.setPadding(
                         topMenuLayout.getPaddingLeft(), top,
@@ -2847,45 +2857,99 @@ public class PdfViewerActivity extends AppCompatActivity {
         showReaderChrome();
     }
 
+    /**
+     * ⋯ 二级菜单。
+     *
+     * v1.0.15：不再用系统 PopupMenu（那个是纯黑大方块、字号还大，跟 App 其它面板不是一套），
+     * 改成自绘面板：圆角 18、底 #161B22、1px 白 10% 描边、行高 48、14sp + 图标。
+     */
     private void showMainMenu(View anchor) {
-        android.widget.PopupMenu popup = new android.widget.PopupMenu(this, anchor);
+        String[] labels;
+        int[] ids;
+        int[] icons;
         if (isEditMode) {
-            popup.getMenu().add(0, 10, 0, "保存批注");
-            popup.getMenu().add(0, 11, 1, "退出批注模式");
+            labels = new String[]{"保存批注", "退出批注模式"};
+            ids = new int[]{10, 11};
+            icons = new int[]{R.drawable.ic_sp_save, R.drawable.ic_sp_close};
         } else if (isSearchMode) {
-            popup.getMenu().add(0, 20, 0, "清除搜索结果");
-            popup.getMenu().add(0, 21, 1, "退出搜索模式");
+            labels = new String[]{"清除搜索结果", "退出搜索模式"};
+            ids = new int[]{20, 21};
+            icons = new int[]{R.drawable.ic_sp_clear, R.drawable.ic_sp_close};
         } else {
-            popup.getMenu().add(0, 2, 0, "搜索模式");
-            popup.getMenu().add(0, 1, 1, "批注模式");
-            popup.getMenu().add(0, 30, 2, "打印");
-            popup.getMenu().add(0, 31, 3, "分享");
+            labels = new String[]{"搜索模式", "批注模式", "分享"};
+            ids = new int[]{2, 1, 31};
+            icons = new int[]{R.drawable.ic_sp_search, R.drawable.ic_sp_pen, R.drawable.ic_sp_share};
         }
-        popup.setOnMenuItemClickListener(item -> {
-            switch (item.getItemId()) {
-                case 1: toggleEditMode(true); return true;
-                case 2: toggleSearchMode(true); return true;
-                case 30: handOffToHost(true); return true;
-                case 31: handOffToHost(false); return true;
-                case 10: handleSaveAction(); return true;
-                case 11: handleBackAction(); return true;
-                case 20: clearPdfSearch(); return true;
-                case 21: toggleSearchMode(false); return true;
-                default: return false;
-            }
-        });
-        popup.show();
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundResource(R.drawable.bg_sp_menu_panel);
+        int pad = dp(8);
+        panel.setPadding(pad, pad, pad, pad);
+
+        final android.widget.PopupWindow[] holder = new android.widget.PopupWindow[1];
+        for (int k = 0; k < labels.length; k++) {
+            final int id = ids[k];
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(48));
+            row.setPadding(dp(12), 0, dp(12), 0);
+            row.setBackgroundResource(R.drawable.bg_sp_menu_row);
+            row.setClickable(true);
+
+            ImageView icon = new ImageView(this);
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+            icon.setLayoutParams(iconLp);
+            icon.setImageResource(icons[k]);
+            row.addView(icon);
+
+            TextView label = new TextView(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = dp(12);
+            label.setLayoutParams(lp);
+            label.setText(labels[k]);
+            label.setTextSize(14f);
+            label.setTextColor(0xFFDDE7EC);
+            row.addView(label);
+
+            row.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                switch (id) {
+                    case 1: toggleEditMode(true); break;
+                    case 2: toggleSearchMode(true); break;
+                    case 31: handOffToHost(); break;
+                    case 10: handleSaveAction(); break;
+                    case 11: handleBackAction(); break;
+                    case 20: clearPdfSearch(); break;
+                    case 21: toggleSearchMode(false); break;
+                    default: break;
+                }
+            });
+            panel.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+        }
+
+        // 宽度：屏宽 − 48dp，上限 240dp，跟 App 其它弹层一致
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(240));
+        android.widget.PopupWindow popup = new android.widget.PopupWindow(
+                panel, width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        popup.setOutsideTouchable(true);
+        popup.setElevation(dp(16));
+        holder[0] = popup;
+        popup.showAsDropDown(anchor, 0, dp(8), android.view.Gravity.END);
     }
 
     /**
-     * 打印与分享落在宿主 App 里：阅读页只知道自己手上这份 PDF 的路径。
+     * 分享落在宿主 App 里：阅读页只知道自己手上这份 PDF 的路径。
      * 没有安装宿主实现时不给死路，直接说清楚。
      */
-    private void handOffToHost(boolean print) {
+    private void handOffToHost() {
         com.nless.mypdf.host.PdfHost.Actions host = com.nless.mypdf.host.PdfHost.get();
         if (host == null) {
-            Toast.makeText(this, print ? "当前版本没有接入打印" : "当前版本没有接入分享",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "当前版本没有接入分享", Toast.LENGTH_SHORT).show();
             return;
         }
         String path = pdfPath;
@@ -2895,8 +2959,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             Toast.makeText(this, "拿不到文件路径", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (print) host.onPrint(this, path, name == null ? "文档" : name);
-        else host.onShare(this, path, name == null ? "文档" : name);
+        host.onShare(this, path, name == null ? "文档" : name);
     }
 
     private int dp(int value) {

@@ -168,10 +168,20 @@ data class TextEntity(
     val text: String,
     val rotation: Double = 0.0,
     override val colorAci: Int = -1,
-    override val handle: String? = null
+    override val handle: String? = null,
+    /**
+     * 字宽因子（DXF TEXT 的组码 41）。
+     *
+     * 工程字体本来就窄，源图里再压一道宽度因子（常见 0.7/0.8），不认这个值字就会
+     * 比原图宽出一截、顶穿表格线。1.0 表示原宽。
+     */
+    val widthFactor: Double = 1.0
 ) : CadEntity() {
     override fun withLayer(name: String) = copy(layer = name)
     override fun withColor(aci: Int) = copy(colorAci = aci)
+
+    /** 按行拆开：MTEXT 的 \P 已转成换行，一行一画才不会被当成一条长串 */
+    val lines: List<String> get() = if (text.indexOf('\n') >= 0) text.split('\n') else listOf(text)
 }
 
 /**
@@ -406,6 +416,24 @@ class CadDocument(
             }
         }
         return best
+    }
+
+    /**
+     * 适应屏幕该用哪个包围盒。
+     *
+     * 只用 robustContentBounds 的话，页框/图签这类"比主体大一圈"的东西会被当成离群剔掉，
+     * 于是画面只装下主体、图框被切在屏幕外（用户反馈"整页显示不全"）。
+     * 规则：内容包围盒没比密集区大太多（3 倍以内）就按整张内容装；大得离谱说明有离群脏线，
+     * 退回密集区，免得为了那一根线把整张图缩成一粒。
+     */
+    fun fitBounds(): Bounds? {
+        val dense = robustContentBounds() ?: return null
+        val full = contentBounds() ?: return dense
+        val dw = max(dense.maxX - dense.minX, 1e-9)
+        val dh = max(dense.maxY - dense.minY, 1e-9)
+        val fw = full.maxX - full.minX
+        val fh = full.maxY - full.minY
+        return if (fw <= dw * 3.0 && fh <= dh * 3.0) full else dense
     }
 
     fun contentBounds(): Bounds? {

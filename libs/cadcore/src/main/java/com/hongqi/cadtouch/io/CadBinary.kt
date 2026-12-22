@@ -39,11 +39,13 @@ object CadBinary {
      *
      * v1：实体 + 图层
      * v2：图层之后追加布局清单
+     * v4（v1.0.15）：文字多存一个字宽因子（41），块被非等比缩放时字宽才对得上。
+     *
      * v3（v1.0.14）：追加块定义表，并支持块参照 / 视口两种图元。
      *    v2 快照遇到块参照会写着实体数却一个字节都不写，读回来就少了所有块 ——
      *    表现为"大图第二次打开一片空白"，所以这里必须升版，让旧缓存全部失效。
      */
-    const val VERSION = 3
+    const val VERSION = 4
 
     private const val MAGIC = 0x53504231 // "SPB1"
 
@@ -257,6 +259,7 @@ object CadBinary {
                 writePoint(e.position)
                 writeDouble(e.height)
                 writeDouble(e.rotation)
+                writeDouble(e.widthFactor)
                 writeString(e.text)
             }
 
@@ -306,7 +309,11 @@ object CadBinary {
                 val pos = readPoint()
                 val height = readDouble()
                 val rotation = readDouble()
-                TextEntity(layer, pos, height, readString().orEmpty(), rotation, color, handle)
+                val wf = readDouble()
+                TextEntity(
+                    layer, pos, height, readString().orEmpty(), rotation, color, handle,
+                    widthFactor = if (wf.isFinite() && wf > 0) wf else 1.0
+                )
             }
             T_INSERT -> InsertEntity(
                 layer = layer,

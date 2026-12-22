@@ -6,32 +6,15 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.core.content.FileProvider
-import com.tom_roush.pdfbox.pdmodel.PDDocument
 import java.io.File
-import java.io.FileInputStream
 
 /**
- * PDF 阅读页右上角 ⋯ 里的「打印」「分享」落到这里。
+ * PDF 阅读页右上角 ⋯ 里的「分享」落到这里。
  *
- * 阅读页在库里，不认得我们的 FileProvider 和打印链路，所以只上抛路径；
- * 真正动手都在 App 这一层，将来换别家阅读内核也不用改这块。
+ * v1.0.15：打印整条链路移除（菜单项、PdfPrinter、PdfHost 的 onPrint 一起去掉）。
+ * 阅读页在库里，不认得我们的 FileProvider，所以只上抛路径；真正动手都在 App 这一层。
  */
 object PdfActions {
-
-    fun print(activity: Activity, path: String, name: String): Boolean {
-        val file = File(path)
-        if (!file.exists()) {
-            toast(activity, "文件不在了，可能被清理掉了")
-            return false
-        }
-        val title = name.substringBeforeLast('.', name).ifBlank { "文档" }
-        val pages = runCatching { PDDocument.load(file).use { it.numberOfPages } }.getOrDefault(1)
-        val ok = runCatching {
-            PdfPrinter.print(activity, title, pages) { FileInputStream(file) }
-        }.getOrDefault(false)
-        if (!ok) toast(activity, "这台机器没有可用的打印服务")
-        return ok
-    }
 
     fun share(activity: Activity, path: String, name: String): Boolean =
         shareFile(activity, File(path), name.substringBeforeLast('.', name).ifBlank { "文档" })

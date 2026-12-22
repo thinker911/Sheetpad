@@ -499,6 +499,16 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+      <!-- v1.0.15：顶栏常显，压一层深色渐隐遮罩，浅色页面上白图标也读得清 -->
+      <View
+          android:id="@+id/top_scrim"
+          android:layout_width="match_parent"
+          android:layout_height="104dp"
+          android:layout_gravity="top"
+          android:background="@drawable/bg_sp_scrim_top"
+          android:clickable="false"
+          android:focusable="false" />
+
       <!-- 一级标题栏：只负责返回、标题、保存和更多菜单。 -->
       <!-- 顶栏浮层：不再占布局流高度，PDF 纸面从屏幕顶端开始，只让开刘海。 -->
       <LinearLayout
@@ -582,7 +592,17 @@
       </LinearLayout>
 
         <!-- 底部页码浮层：顶栏不再显示文件名，页码单独放这里 -->
-        <TextView
+        <!-- v1.0.15：底栏常显，底部压一层深色渐隐遮罩 -->
+            <View
+                android:id="@+id/bottom_scrim"
+                android:layout_width="match_parent"
+                android:layout_height="132dp"
+                android:layout_gravity="bottom"
+                android:background="@drawable/bg_sp_scrim_bottom"
+                android:clickable="false"
+                android:focusable="false" />
+
+            <TextView
             android:id="@+id/tv_page_pill"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

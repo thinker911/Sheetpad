@@ -110,9 +110,14 @@ class CadFileIo {
                 )
             }
             // 第一优先：原生直写 CadBinary（DWG 在内存里解出图形，中间不落 113MB 文本）
-            val nativeDoc = tryNative(file, displayName, onProgress)
-            if (nativeDoc != null) {
-                return OpenResult.Drawing(nativeDoc, emptyList(), displayName)
+            // v1.0.15：原生直写（CadBinBridge）自 v1.0.11 起就没跑通过——它的快照格式停在
+            // VERSION=1、也不写布局段，读回来必然被判无效。与其白写一遍几十兆再丢掉，
+            // 不如直接走 DXF。等 cpp 侧把格式对齐到 v4 再打开这条快路。
+            if (false) {
+                val nativeDoc = tryNative(file, displayName, onProgress)
+                if (nativeDoc != null) {
+                    return OpenResult.Drawing(nativeDoc, emptyList(), displayName)
+                }
             }
 
             // 必须落在应用自己的缓存目录：源文件可能在 SAF / 只读目录，写同目录会失败。

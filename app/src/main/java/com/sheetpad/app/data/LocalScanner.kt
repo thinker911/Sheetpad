@@ -1,0 +1,118 @@
+package com.sheetpad.app.data
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+/**
+ * 全机扫描图纸/PDF/压缩包。
+ *
+ * v1.0.15 起导入不再走系统文件选择器：进「本地文件」页就主动扫一遍，按 CAD / PDF / ZIP
+ * 三类分好，用户勾选后导入。扫描必须自己做，因为 SAF 一次只能选一个目录，用户根本不知道
+ * 图在哪个文件夹里。
+ *
+ * 两条纪律：
+ * 1. 只在 IO 线程跑，并且带深度上限与目录黑名单（Android/data、obb、缓存目录），
+ *    几十万个文件的机器上不能在主线程上数文件名；
+ * 2. 扫不到就返回空列表，由界面给出"去设置里开权限"的出口，不在这里弹窗。
+ */
+object LocalScanner {
+
+    /** 扫到的一个文件 */
+    data class Found(
+        val path: String,
+        val name: String,
+        val size: Long,
+        val modified: Long,
+        val kind: FileKind
+    )
+
+    /** 目录深度上限：图纸基本都在 6 层以内，再深就是别人的缓存 */
+    private const val MAX_DEPTH = 7
+    /** 最多收多少个：再多也没人勾，反而拖慢列表 */
+    private const val MAX_FILES = 3000
+
+    private val SKIP_DIRS = setOf(
+        "Android", "android", "obb", "LOST.DIR", ".thumbnails", ".trash",
+        "cache", "Cache", "temp", "tmp", ".cache"
+    )
+
+    /**
+     * 有没有扫描所需权限。
+     *
+     * Android 11 起普通读权限已经看不到别家 App 的目录，必须「所有文件访问权限」；
+     * 10 及以下用 READ_EXTERNAL_STORAGE。
+     */
+    fun hasPermission(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+        } else {
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
+    /** 能扫的根目录：外置存储根 + 几个常见落点，重复的自动去掉 */
+    private fun roots(): List<File> {
+        val list = ArrayList<File>()
+        fun add(dir: File?) {
+            if (dir == null) return
+            if (!dir.isDirectory) return
+            if (list.any { it.absolutePath == dir.absolutePath }) return
+            list.add(dir)
+        }
+        add(Environment.getExternalStorageDirectory())
+        runCatching {
+            val dirs = Environment.getExternalStorageDirectory().listFiles().orEmpty()
+            dirs.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" }
+                .forEach { add(it) }
+        }
+        // App 自己的外部目录（部分 ROM 上文件先落在 Download）
+        add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
+        add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS))
+        return list
+    }
+
+    /**
+     * 扫一遍。onCount 会随着扫到的数量增长被调用，界面用它刷"已扫到 N 个"。
+     */
+    suspend fun scan(onCount: (Int) -> Unit = {}): List<Found> = withContext(Dispatchers.IO) {
+        val out = ArrayList<Found>()
+        val seen = HashSet<String>()
+        val queue = ArrayDeque<Pair<File, Int>>()
+        roots().forEach { queue.add(it to 0) }
+
+        while (queue.isNotEmpty() && out.size < MAX_FILES) {
+            val (dir, depth) = queue.removeFirst()
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (child in children) {
+                if (out.size >= MAX_FILES) break
+                if (child.name.startsWith(".")) continue
+                if (child.isDirectory) {
+                    if (depth + 1 > MAX_DEPTH) continue
+                    if (child.name in SKIP_DIRS) continue
+                    queue.add(child to depth + 1)
+                    continue
+                }
+                val ext = child.extension.lowercase(Locale.ROOT)
+                val kind = FileKinds.of(ext) ?: continue
+                val path = child.absolutePath
+                if (!seen.add(path)) continue
+                out.add(Found(path, child.name, child.length(), child.lastModified(), kind))
+                if (out.size % 32 == 0) onCount(out.size)
+            }
+            onCount(out.size)
+        }
+        // 新的在前：刚收到的图纸基本就是用户要找的那张
+        out.sortWith(compareByDescending<Found> { it.modified }.thenBy { it.name })
+        onCount(out.size)
+        out
+    }
+}
