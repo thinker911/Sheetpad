@@ -219,7 +219,8 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 } else {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        // v1.0.24：底部不再留 4dp，让最后一行铺到屏幕物理底边，手势条直接压在上面
+                        contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 0.dp),
                         verticalArrangement = Arrangement.spacedBy(ROW_GAP),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -237,9 +238,9 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                                 onToggleFavorite = { vm.toggleFavorite(file) }
                             )
                         }
-                        // v1.0.23：不再留 96dp 纯色尾巴（滚到底时那就是「底部那条颜色」）。
-                        // 最后一行直接贴到屏幕底，底部浮层用 85% 玻璃半透明压住内容。
-                        item { Spacer(Modifier.height(8.dp)) }
+                        // v1.0.24：尾部占位整条删掉（96dp → 8dp → 0）。
+                        // 之前滚到底时最后一行下面总会漏出一条 Palette.bg 纯色（4dp contentPadding +
+                        // Column 尾部 8dp Spacer），正好落在手势条区域，看着就是「底部没透明到底」。
                     }
                 }
 
@@ -251,7 +252,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            // v1.0.24：这里原来还有 8dp Spacer，是最后一行到屏幕底之间那截底色的另一半，去掉
         }
 
         vm.progress?.let { p ->
