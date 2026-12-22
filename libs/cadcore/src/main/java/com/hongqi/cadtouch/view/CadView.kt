@@ -166,6 +166,23 @@ class CadView @JvmOverloads constructor(
     private var dragging = false
     private var multiTouch = false
 
+    /** 双指中点（用于双指整体平移） */
+    private var midX = 0f
+    private var midY = 0f
+    private var midValid = false
+
+    private fun centroidX(e: MotionEvent): Float {
+        var sum = 0f
+        for (i in 0 until e.pointerCount) sum += e.getX(i)
+        return sum / e.pointerCount
+    }
+
+    private fun centroidY(e: MotionEvent): Float {
+        var sum = 0f
+        for (i in 0 until e.pointerCount) sum += e.getY(i)
+        return sum / e.pointerCount
+    }
+
     private val scaleDetector = ScaleGestureDetector(context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -627,7 +644,9 @@ class CadView @JvmOverloads constructor(
         val sizePx: Float,
         val color: Int,
         val clip: Bounds?,
-        val widthFactor: Float
+        val widthFactor: Float,
+        /** MTEXT 折行宽度（屏幕像素），0 = 不折行 */
+        val boxWidthPx: Float
     )
 
     private val textBuffer = ArrayList<TextDraw>(256)
@@ -784,7 +803,9 @@ class CadView @JvmOverloads constructor(
                                 (e.widthFactor * run {
                                     val sy = if (abs(toWorld.scaleY) > 1e-9) abs(toWorld.scaleY) else 1.0
                                     abs(toWorld.scaleX) / sy
-                                }).toFloat().coerceIn(0.05f, 10f)
+                                }).toFloat().coerceIn(0.05f, 10f),
+                                // MTEXT 参考矩形宽度换算成屏幕像素：有宽度就按它折行
+                                (e.boxWidth * abs(toWorld.scaleX) * scale).toFloat()
                             )
                         )
                     }
@@ -846,9 +867,11 @@ class CadView @JvmOverloads constructor(
         val blockBounds = visual.block.bounds ?: return
         val toWorld = toWorldParent.compose(ins.matrix)
         val worldBox = toWorld.mapBounds(blockBounds)
-        // v1.0.16：垃圾块参照（外框横跨上千万单位）直接跳过，
-        // 否则它的边线会把整个屏幕划成一把扇子（用户反馈的"扇形长线"）
-        if (isJunkSpan(worldBox)) return
+        // v1.0.16 曾在这里整块跳掉"外框跨度超过全图 8 倍"的块参照。
+        // v1.0.17：真实施工图里有些正常块（天花灯具、图例）内部混了几条远处脏线，
+        // 整块跳掉等于把有效符号一起删了——用户看到的"图纸显示不完整"。改成只跳过
+        // 离谱的**块内图元**（drawGroup 里的 isJunkSpan 已经按世界尺度判过一次），
+        // 块本身照画；真正横跨上千万的垃圾块由"进视野但一像素都没落在图上"自然排除。
         val fully = worldBox.minX >= worldView.minX && worldBox.maxX <= worldView.maxX &&
             worldBox.minY >= worldView.minY && worldBox.maxY <= worldView.maxY
         drawGroup(
@@ -904,7 +927,12 @@ class CadView @JvmOverloads constructor(
             textPaint.textSize = t.sizePx
             textPaint.color = t.color
             // MTEXT 的 \P 已是换行：一行一画，别当一条长串画出去（那就是"文字太长、顶穿表框"）
-            val lines = t.text.lines
+            // v1.0.17：MTEXT 自带参考矩形宽度时按宽度再折一道，长段落不再一条长线冲出图框
+            val rawLines = t.text.lines
+            val lines = if (t.boxWidthPx > 8f) {
+                val limit = t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f)
+                rawLines.flatMap { wrapToWidth(it, limit) }
+            } else rawLines
             val lineStep = t.sizePx * 1.55f
             val rotated = abs(t.rotDeg) >= 0.05f
             if (rotated) {
@@ -926,6 +954,35 @@ class CadView @JvmOverloads constructor(
             if (rotated) canvas.restore()
             if (clip != null) canvas.restore()
         }
+    }
+
+    /** 按像素宽度贪心折行（中文没有空格，逐字量；遇到空格优先断在空格处） */
+    private fun wrapToWidth(text: String, limitPx: Float): List<String> {
+        if (text.isEmpty() || limitPx <= 0f) return listOf(text)
+        if (textPaint.measureText(text) <= limitPx) return listOf(text)
+        val out = ArrayList<String>(4)
+        val sb = StringBuilder()
+        var lastSpace = -1
+        for (ch in text) {
+            sb.append(ch)
+            if (ch == ' ') lastSpace = sb.length
+            if (textPaint.measureText(sb.toString()) > limitPx && sb.length > 1) {
+                if (lastSpace > 0) {
+                    out.add(sb.substring(0, lastSpace).trimEnd())
+                    val rest = sb.substring(lastSpace)
+                    sb.setLength(0)
+                    sb.append(rest)
+                    lastSpace = -1
+                } else {
+                    sb.setLength(sb.length - 1)
+                    out.add(sb.toString())
+                    sb.setLength(0)
+                    sb.append(ch)
+                }
+            }
+        }
+        if (sb.isNotEmpty()) out.add(sb.toString())
+        return out
     }
 
     private fun drawSelectionOverlay(canvas: Canvas) {
@@ -1082,6 +1139,7 @@ class CadView @JvmOverloads constructor(
                 lastY = event.y
                 dragging = false
                 multiTouch = false
+                midValid = false
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
 
@@ -1089,11 +1147,51 @@ class CadView @JvmOverloads constructor(
                 beginGesture()
                 multiTouch = true
                 dragging = true
+                // 基准点跟着最后落下的手指走，缩放期间平移量才不会被算错
+                val i = event.actionIndex
+                lastX = event.getX(i)
+                lastY = event.getY(i)
+                // v1.0.17：双指整体移动要带着图纸走，和缩放一样是"手在哪图就在哪"
+                midX = centroidX(event)
+                midY = centroidY(event)
+                midValid = true
+            }
+
+            // v1.0.17：抬起一根手指时，把基准点换成"还在屏幕上的那根手指"。
+            // 以前这里没管 lastX/lastY，剩下那根手指一动，就按"从最初按下点到当前点"的
+            // 巨大位移 panBy 一次 —— 这就是用户说的"缩放松手后位置变了、画面跳一大截"。
+            MotionEvent.ACTION_POINTER_UP -> {
+                val i = event.actionIndex
+                val remain = if (i == 0) 1 else 0
+                if (remain < event.pointerCount) {
+                    lastX = event.getX(remain)
+                    lastY = event.getY(remain)
+                    downX = lastX
+                    downY = lastY
+                }
+                // 只剩一根手指了，双指中点作废，免得下一次又按下时用旧中点平移一次
+                midValid = false
+                multiTouch = event.pointerCount - 1 >= 2
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount >= 2 || scaleDetector.isInProgress) {
                     multiTouch = true
+                    // v1.0.17：双指期间按两指中点做平移。
+                    // 以前这里只滚基准点、完全不平移，用户两指一起挪时图纸是钉死的，
+                    // 只有缩放生效，手感像"只能捏不能拖"。
+                    val cx = centroidX(event)
+                    val cy = centroidY(event)
+                    if (midValid) {
+                        beginGesture()
+                        panBy(cx - midX, cy - midY)
+                    }
+                    midX = cx
+                    midY = cy
+                    midValid = true
+                    // 基准点同步到 0 号手指：抬手接续单指平移时不会按旧基准跳一下
+                    lastX = event.getX(0)
+                    lastY = event.getY(0)
                 } else {
                     if (!dragging && (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop)) {
                         dragging = true

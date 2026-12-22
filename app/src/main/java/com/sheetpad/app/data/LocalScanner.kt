@@ -85,42 +85,60 @@ object LocalScanner {
             ) == PackageManager.PERMISSION_GRANTED
         }
 
-    /** 能扫的根目录：外置存储根 + 几个常见落点，重复的自动去掉 */
+    /**
+     * 能扫的根目录。
+     *
+     * v1.0.17：只留外置存储根一个入口。以前把「外置根 + 每个一级目录 + Android + Download +
+     * Documents」全塞进队列，同一棵子树要被走三四遍，扩散到几十万文件时就是十几秒的
+     * 「正在扫描…」；Download / Documents / Android/media 本来就在根下面，走一遍足够。
+     */
     private fun roots(): List<File> {
         val list = ArrayList<File>()
-        fun add(dir: File?) {
-            if (dir == null) return
-            if (!dir.isDirectory) return
-            if (list.any { it.absolutePath == dir.absolutePath }) return
-            list.add(dir)
-        }
         val ext = Environment.getExternalStorageDirectory()
-        add(ext)
-        runCatching {
-            ext.listFiles().orEmpty()
-                .filter { it.isDirectory && !it.name.startsWith(".") }
-                .forEach { add(it) }
-        }
-        // 微信/QQ/浏览器下载的图纸常在 Android/media/<包名> 里
-        add(File(ext, "Android"))
-        add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
-        add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS))
+        if (ext.isDirectory) list.add(ext)
         return list
     }
 
     /**
-     * 扫一遍。onCount 会随着扫到的数量增长被调用，界面用它刷"已扫到 N 个"。
+     * 扫一遍。
      *
-     * 结果同时写进 [cache]，下次进页面直接拿来显示。
+     * [onCount] 报当前累计数量，[onPartial] 把「扫到现在的结果快照」交出去，
+     * 界面靠它边扫边出列表，不再干等整棵树走完。
+     *
+     * v1.0.17 两处提速：
+     * ① 目录按 canonicalPath 去重——以前只对文件去重，符号链接或挂载点会把同一棵子树
+     *    反复走进来，深度上限只是兜底，仍然白扫很多遍；
+     * ② 分批回吐结果（每 200 个文件或每 300ms 一次），首屏在几百毫秒内就有内容。
      */
-    suspend fun scan(onCount: (Int) -> Unit = {}): List<Found> = withContext(Dispatchers.IO) {
+    suspend fun scan(
+        onCount: (Int) -> Unit = {},
+        onPartial: (List<Found>) -> Unit = {}
+    ): List<Found> = withContext(Dispatchers.IO) {
         val out = ArrayList<Found>()
-        val seen = HashSet<String>()
+        val seenFiles = HashSet<String>()
+        val visitedDirs = HashSet<String>()
         val queue = ArrayDeque<Pair<File, Int>>()
         roots().forEach { queue.add(it to 0) }
 
+        var lastEmitAt = 0L
+        var lastEmitSize = 0
+
+        fun snapshot(): List<Found> =
+            ArrayList(out).also { it.sortWith(compareByDescending<Found> { f -> f.modified }.thenBy { f -> f.name }) }
+
+        fun emit(force: Boolean) {
+            val now = System.currentTimeMillis()
+            if (!force && out.size - lastEmitSize < 200 && now - lastEmitAt < 300L) return
+            lastEmitAt = now
+            lastEmitSize = out.size
+            onCount(out.size)
+            onPartial(snapshot())
+        }
+
         while (queue.isNotEmpty() && out.size < MAX_FILES) {
             val (dir, depth) = queue.removeFirst()
+            val dirKey = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            if (!visitedDirs.add(dirKey)) continue
             val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
             val inAndroid = dir.name.equals("Android", ignoreCase = true)
             for (child in children) {
@@ -136,17 +154,17 @@ object LocalScanner {
                 val ext = child.extension.lowercase(Locale.ROOT)
                 val kind = FileKinds.of(ext) ?: continue
                 val path = child.absolutePath
-                if (!seen.add(path)) continue
+                if (!seenFiles.add(path)) continue
                 out.add(Found(path, child.name, child.length(), child.lastModified(), kind))
-                if (out.size % 32 == 0) onCount(out.size)
             }
-            onCount(out.size)
+            emit(false)
         }
         // 新的在前：刚收到的图纸基本就是用户要找的那张
-        out.sortWith(compareByDescending<Found> { it.modified }.thenBy { it.name })
-        cache = out
+        val result = snapshot()
+        cache = result
         cacheAt = System.currentTimeMillis()
-        onCount(out.size)
-        out
+        onCount(result.size)
+        onPartial(result)
+        result
     }
 }

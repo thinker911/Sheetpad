@@ -702,9 +702,14 @@ class DxfReader {
                 g.firstOrNull { it.code == 1 }?.let { sb.append(it.value) }
                 val h = d(40, 2.5).let { if (it <= 0) 2.5 else it }
                 val text = cleanMText(sb.toString())
+                // 组码 41 是参考矩形宽度：有它就按宽度折行，没有就只认 \P
+                val boxW = d(41, 0.0).let { if (it > 0 && it.isFinite()) it else 0.0 }
                 if (text.isBlank()) emptyList()
                 else listOf(
-                    TextEntity(byLayer, Point2(d(10), d(20)), h, text, d(50), colorAci, handle)
+                    TextEntity(
+                        byLayer, Point2(d(10), d(20)), h, text, d(50), colorAci, handle,
+                        boxWidth = boxW
+                    )
                 )
             }
 
@@ -772,18 +777,106 @@ class DxfReader {
             }
 
             // 填充：只画边界轮廓（只读看图够用，不解析图案线）
+            //
+            // v1.0.17 重写。老实现把所有 10/20 一律当轮廓顶点连起来，可 HATCH 里这个
+            // 组码含义随上下文变：折线边是顶点、直线边是起点（终点在 11/21）、圆弧边是
+            // **圆心**，末尾 98 之后还是"种子点"。混起来之后轮廓里跳进圆心和种子点，
+            // 整块填充被拉成横穿图纸的长线——用户说的"扇形长线"就是它（一个块里几十个
+            // 填充全朝同一个点放射）。现在按 92 的路径类型分开解析：折线路径取顶点，
+            // 边路径按 72 的边类型取两端／采样圆弧；97（源对象）、98（种子点）之后不参与。
             "HATCH" -> {
-                val pts = ArrayList<Point2>()
-                var x: Double? = null
-                for (item in g) {
-                    if (item.code == 10) x = item.value.toDoubleOrNull()
-                    else if (item.code == 20) {
-                        val y = item.value.toDoubleOrNull()
-                        if (x != null && y != null) pts.add(Point2(x!!, y))
+                val result = ArrayList<PolylineEntity>(4)
+                var path = ArrayList<Point2>(16)
+                var i = 0
+                fun flush() {
+                    if (path.size >= 3 && path.size <= 4000) {
+                        result.add(PolylineEntity(byLayer, ArrayList(path), true, colorAci, handle))
                     }
+                    path = ArrayList(16)
                 }
-                if (pts.size >= 3) listOf(PolylineEntity(byLayer, pts, true, colorAci, handle))
-                else emptyList()
+                fun num(at: Int): Double? = g.getOrNull(at)?.value?.toDoubleOrNull()
+                while (i < g.size) {
+                    val item = g[i]
+                    if (item.code == 97 || item.code == 98) { flush(); break }
+                    if (item.code != 92) { i++; continue }
+                    flush()
+                    val flags = item.value.toIntOrNull() ?: 0
+                    var j = i + 1
+                    if (flags and 4 != 0) {
+                        // 折线路径：72 有无凸度、73 是否闭合、93 顶点数，随后是顶点
+                        while (j < g.size && g[j].code != 93 && g[j].code != 97 && g[j].code != 98) j++
+                        var count = 0
+                        if (j < g.size && g[j].code == 93) { count = g[j].value.toIntOrNull() ?: 0; j++ }
+                        var got = 0
+                        while (j < g.size && got < count && g[j].code != 97 && g[j].code != 98) {
+                            if (g[j].code == 10) {
+                                val x = num(j)
+                                val y = num(j + 1)?.takeIf { g.getOrNull(j + 1)?.code == 20 }
+                                if (x != null && y != null) { path.add(Point2(x, y)); got++ }
+                                j += 2
+                            } else j++
+                        }
+                    } else {
+                        // 边路径：72 = 边类型（1 直线 / 2 圆弧 / 3 折线）
+                        while (j < g.size && g[j].code != 97 && g[j].code != 98 && g[j].code != 92) {
+                            if (g[j].code != 72) { j++; continue }
+                            val kind = g[j].value.toIntOrNull() ?: 0
+                            var sx: Double? = null
+                            var sy: Double? = null
+                            var ex: Double? = null
+                            var ey: Double? = null
+                            var cx: Double? = null
+                            var cy: Double? = null
+                            var r = 0.0
+                            var a0 = 0.0
+                            var a1 = 0.0
+                            val verts = ArrayList<Point2>(8)
+                            var vertX: Double? = null
+                            var k = j + 1
+                            while (k < g.size) {
+                                val c = g[k].code
+                                if (c == 72 || c == 92 || c == 93 || c == 97 || c == 98) break
+                                val v = g[k].value.toDoubleOrNull()
+                                when (c) {
+                                    10 -> if (kind == 2) cx = v else if (kind == 3) vertX = v else sx = v
+                                    20 -> when {
+                                        kind == 2 -> cy = v
+                                        kind == 3 -> if (vertX != null && v != null) {
+                                            verts.add(Point2(vertX!!, v))
+                                        }
+                                        else -> sy = v
+                                    }
+                                    11 -> ex = v
+                                    21 -> ey = v
+                                    40 -> if (v != null) r = v
+                                    50 -> if (v != null) a0 = v
+                                    51 -> if (v != null) a1 = v
+                                }
+                                k++
+                            }
+                            when (kind) {
+                                1 -> if (sx != null && sy != null && ex != null && ey != null) {
+                                    path.add(Point2(sx!!, sy!!))
+                                    path.add(Point2(ex!!, ey!!))
+                                }
+                                2 -> if (cx != null && cy != null && r > 0) {
+                                    var sweep = (a1 - a0) % 360.0
+                                    if (sweep <= 0) sweep += 360.0
+                                    val steps = (sweep / 15.0).toInt().coerceIn(2, 24)
+                                    for (t in 0..steps) {
+                                        val ang = Math.toRadians(a0 + sweep * t / steps)
+                                        path.add(Point2(cx!! + r * cos(ang), cy!! + r * sin(ang)))
+                                    }
+                                }
+                                else -> if (verts.size >= 2) path.addAll(verts)
+                            }
+                            j = k
+                        }
+                    }
+                    i = j
+                }
+                flush()
+                result
             }
 
             // 引线：顶点序列（10/20 重复出现）

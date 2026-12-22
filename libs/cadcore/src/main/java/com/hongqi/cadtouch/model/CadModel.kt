@@ -175,7 +175,15 @@ data class TextEntity(
      * 工程字体本来就窄，源图里再压一道宽度因子（常见 0.7/0.8），不认这个值字就会
      * 比原图宽出一截、顶穿表格线。1.0 表示原宽。
      */
-    val widthFactor: Double = 1.0
+    val widthFactor: Double = 1.0,
+    /**
+     * MTEXT 的"参考矩形宽度"（DXF 组码 41，世界单位）。
+     *
+     * 天正/浩辰的说明文字、表格注记大多是一整段 MTEXT + 一个宽度框，靠这个宽度自动
+     * 折行。以前只认 \P 的硬换行、不认宽度，整段就画成一条长线顶穿图框（用户反馈
+     * "字太长显示"）。0 表示没有宽度约束。
+     */
+    val boxWidth: Double = 0.0
 ) : CadEntity() {
     override fun withLayer(name: String) = copy(layer = name)
     override fun withColor(aci: Int) = copy(colorAci = aci)

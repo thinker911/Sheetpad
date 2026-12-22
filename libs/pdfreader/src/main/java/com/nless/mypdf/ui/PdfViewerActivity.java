@@ -117,9 +117,27 @@ public class PdfViewerActivity extends AppCompatActivity {
                         topMenuLayout.getPaddingLeft(), top,
                         topMenuLayout.getPaddingRight(), topMenuLayout.getPaddingBottom());
             }
+            // v1.0.17：批注/搜索面板从「返回图标那一行下方」展开。
+            // 顶栏是 64dp 的浮层，面板浮层跟着让出「状态栏 + 顶栏」的高度，
+            // 这样点开模式时不会顶到状态栏上，也不会把整条顶栏推下去。
+            applyPanelTopMargin(annotationPanelContainer, top + dp(TOP_BAR_HEIGHT_DP));
+            applyPanelTopMargin(searchPanelContainer, top + dp(TOP_BAR_HEIGHT_DP));
             return insets;
         });
         androidx.core.view.ViewCompat.requestApplyInsets(root);
+    }
+
+    /** 顶栏一行的高度，面板浮层的起点按它算。 */
+    private static final int TOP_BAR_HEIGHT_DP = 64;
+
+    private void applyPanelTopMargin(android.view.View panel, int topMargin) {
+        if (panel == null) return;
+        android.view.ViewGroup.LayoutParams lp = panel.getLayoutParams();
+        if (!(lp instanceof android.widget.FrameLayout.LayoutParams)) return;
+        android.widget.FrameLayout.LayoutParams flp = (android.widget.FrameLayout.LayoutParams) lp;
+        if (flp.topMargin == topMargin) return;
+        flp.topMargin = topMargin;
+        panel.setLayoutParams(flp);
     }
 
     /** SAF 的 path 段常带 ":1234" 尾巴或百分号转义，取冒号后的真实路径。 */
@@ -708,7 +726,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             topMenuLayout.setVisibility(View.VISIBLE);
 
             tvTopTitle.setText("搜索模式");
-            ivBackOrExit.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
+            ivBackOrExit.setImageResource(R.drawable.ic_sp_back);
             ivUndo.setVisibility(View.GONE);
             ivSave.setVisibility(View.GONE);
             annotationPanelContainer.setVisibility(View.GONE);
@@ -741,7 +759,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             int currentPage = pdfView != null ? pdfView.getCurrentPage() : 0;
             int pageCount = pdfView != null ? pdfView.getPageCount() : 0;
             updateReadingTitle(currentPage, pageCount);
-            ivBackOrExit.setImageResource(android.R.drawable.ic_menu_revert);
+            ivBackOrExit.setImageResource(R.drawable.ic_sp_back);
         }
         schedulePdfViewportRelayout();
     }
@@ -1604,7 +1622,10 @@ public class PdfViewerActivity extends AppCompatActivity {
                         && !longComicMode
                         && ReadingPreferences.isPageTurnAnimationEnabled(this))
                 .onTap(this::handleReaderTap)
-                .onLongPress(this::handlePdfLongPress)
+                // v1.0.17：禁用长按。以前长按会去建文本层，扫描版图纸必然没有文本层，
+                // 于是每次长按都弹一句「当前页面没有可选择的文本层」，纯噪音。
+                // 回调照旧挂上但直接吞掉，翻页器仍然认为手上有长按处理者，不会自己接走手势。
+                .onLongPress(event -> { })
                 .onError(error -> {
                     if (PdfSecurityContext.isPasswordError(error)) {
                         if (pdfPassword != null
@@ -2301,7 +2322,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             topMenuLayout.setVisibility(View.VISIBLE);
 
             tvTopTitle.setText("批注模式");
-            ivBackOrExit.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
+            ivBackOrExit.setImageResource(R.drawable.ic_sp_back);
             ivUndo.setVisibility(View.VISIBLE);
             ivSave.setVisibility(View.VISIBLE);
 
@@ -2315,7 +2336,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             int currentPage = pdfView.getCurrentPage();
             int pageCount = pdfView.getPageCount();
             updateReadingTitle(currentPage, pageCount);
-            ivBackOrExit.setImageResource(android.R.drawable.ic_menu_revert);
+            ivBackOrExit.setImageResource(R.drawable.ic_sp_back);
 
             ivUndo.setVisibility(View.GONE);
             ivSave.setVisibility(View.GONE);
@@ -2443,17 +2464,102 @@ public class PdfViewerActivity extends AppCompatActivity {
             return;
         }
         if (isEditMode) {
-            new AlertDialog.Builder(this)
-                    .setTitle("退出批注模式")
-                    .setMessage("确定要放弃未保存的批注并退出吗？")
-                    .setPositiveButton("确定退出", (dialog, which) -> {
-                        toggleEditMode(false);
-                    })
-                    .setNegativeButton("继续批注", null)
-                    .show();
+            showExitEditModeDialog();
         } else {
             finish();
         }
+    }
+
+    /**
+     * v1.0.17：退出批注模式的二次确认。
+     *
+     * 之前用 AlertDialog，出来的是系统灰底 + 一排蓝字按钮，在深色阅读页里完全是另一套东西。
+     * 现在改成自绘卡片：圆角 18 / 底 #161B22 / 1dp 白 10% 描边、宽 = 屏宽−48dp（上限 340dp），
+     * 标题 16sp 粗体、正文 13sp 次级灰，下面两颗胶囊按钮——左「继续批注」（灰边空心）右「确定退出」（红实心）。
+     */
+    private void showExitEditModeDialog() {
+        if (isFinishing() || isDestroyed()) return;
+
+        android.app.Dialog dialog = new android.app.Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+        dialog.setCanceledOnTouchOutside(true);
+
+        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
+        card.setOrientation(android.widget.LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.bg_sp_dialog_card);
+        int pad = dp(20);
+        card.setPadding(pad, pad, pad, pad);
+        card.setClickable(true);
+
+        android.widget.TextView title = new android.widget.TextView(this);
+        title.setText("退出批注模式");
+        title.setTextSize(16f);
+        title.setTextColor(0xFFE7EEF3);
+        title.setTypeface(typefaceBold());
+        card.addView(title);
+
+        android.widget.TextView message = new android.widget.TextView(this);
+        message.setText("确定要放弃未保存的批注并退出吗？");
+        message.setTextSize(13f);
+        message.setTextColor(0xFF8A97A3);
+        message.setLineSpacing(dp(3), 1f);
+        android.widget.LinearLayout.LayoutParams msgLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        msgLp.topMargin = dp(8);
+        card.addView(message, msgLp);
+
+        android.widget.LinearLayout buttons = new android.widget.LinearLayout(this);
+        buttons.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        android.widget.LinearLayout.LayoutParams btnRowLp = new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        btnRowLp.topMargin = dp(18);
+        card.addView(buttons, btnRowLp);
+
+        android.widget.TextView stay = new android.widget.TextView(this);
+        stay.setText("继续批注");
+        stay.setTextSize(15f);
+        stay.setTextColor(0xFFDDE7EC);
+        stay.setGravity(android.view.Gravity.CENTER);
+        stay.setBackgroundResource(R.drawable.bg_sp_capsule_ghost);
+        stay.setClickable(true);
+        stay.setOnClickListener(v -> dialog.dismiss());
+        android.widget.LinearLayout.LayoutParams stayLp = new android.widget.LinearLayout.LayoutParams(
+                0, android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        stayLp.rightMargin = dp(10);
+        buttons.addView(stay, stayLp);
+
+        android.widget.TextView exit = new android.widget.TextView(this);
+        exit.setText("确定退出");
+        exit.setTextSize(15f);
+        exit.setTextColor(android.graphics.Color.WHITE);
+        exit.setGravity(android.view.Gravity.CENTER);
+        exit.setBackgroundResource(R.drawable.bg_sp_capsule_danger);
+        exit.setClickable(true);
+        exit.setOnClickListener(v -> {
+            dialog.dismiss();
+            toggleEditMode(false);
+        });
+        android.widget.LinearLayout.LayoutParams exitLp = new android.widget.LinearLayout.LayoutParams(
+                0, android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        buttons.addView(exit, exitLp);
+
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(340));
+        dialog.setContentView(card, new android.view.ViewGroup.LayoutParams(
+                width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        android.view.Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                    android.graphics.Color.TRANSPARENT));
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0.6f);
+            window.setLayout(width, android.view.WindowManager.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
+        if (window != null) window.setLayout(width, android.view.WindowManager.LayoutParams.WRAP_CONTENT);
+    }
+
+    private android.graphics.Typeface typefaceBold() {
+        return android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
     }
 
     private void handleSaveAction() {
@@ -2894,7 +3000,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(dp(48));
-            row.setPadding(dp(12), 0, dp(12), 0);
+            row.setPadding(dp(10), 0, dp(10), 0);
             row.setBackgroundResource(R.drawable.bg_sp_menu_row);
             row.setClickable(true);
 
@@ -2907,7 +3013,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             TextView label = new TextView(this);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.leftMargin = dp(12);
+            lp.leftMargin = dp(10);
             label.setLayoutParams(lp);
             label.setText(labels[k]);
             label.setTextSize(14f);
@@ -2931,8 +3037,9 @@ public class PdfViewerActivity extends AppCompatActivity {
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
         }
 
-        // 宽度：屏宽 − 48dp，上限 240dp，跟 App 其它弹层一致
-        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(240));
+        // 宽度：屏宽 − 48dp，上限 188dp。v1.0.17 之前是 240dp，
+        // 三行短标签撑出大片空白，看着比它承载的内容重，收窄到 188dp 后两侧留白才正常。
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(188));
         android.widget.PopupWindow popup = new android.widget.PopupWindow(
                 panel, width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));

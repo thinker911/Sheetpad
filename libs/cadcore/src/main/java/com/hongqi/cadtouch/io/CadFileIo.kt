@@ -128,14 +128,35 @@ class CadFileIo {
                 File(file.parentFile ?: file, "converted_${System.currentTimeMillis()}.dxf")
             }
             onProgress?.invoke(0)
-            val code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
+            var code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
+            // v1.0.17：读大图失败后重试一次。
+            // LibreDWG 在手机上读 70 万级图元的图纸时会因为瞬时内存压力在读取阶段报
+            // INTERNALERROR（错误码 1000 + 别的位，例如 39MB 那张的 1444），
+            // 第一次尝试那批中间结构被系统回收之后，第二次往往就能读完。
+            if (code != 0 && (!dxfFile.exists() || dxfFile.length() == 0L)) {
+                runCatching { dxfFile.delete() }
+                System.gc()
+                System.runFinalization()
+                runCatching { Thread.sleep(250) }
+                onProgress?.invoke(0)
+                code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
+            }
             // LibreDWG 的写出返回值是"错误位掩码"：1444 这类非致命位（个别对象不认识、
             // 个别段缺失）文本照样写出来了。老实现只要非 0 就抛错，等于把一份能用的 DXF 判死，
             // 38MB 天正图就是这么被挡在门外的。改成"文件有内容就继续解析"。
             if (!dxfFile.exists() || dxfFile.length() == 0L) {
+                // 100 以上是"读取阶段就断了"（1000 位 = INTERNALERROR），
+                // 跟加密/版本不对是两回事，提示要分开，不然用户会一直去试另存 DXF。
+                val readStageFailed = code >= 100
                 throw IOException(
-                    "DWG 解析失败（错误码 $code），可能是加密图纸或不受支持的版本。\n" +
-                        "临时办法：在电脑上另存为 DXF 后再打开，其它功能不受影响。"
+                    if (readStageFailed) {
+                        "这份图纸太大，DWG 解码库（LibreDWG）在手机上没读完（错误码 $code）。\n" +
+                            "已经自动重试过一次仍然失败，通常是图纸里的图元量把内存撑爆了。\n" +
+                            "临时办法：在电脑上把这张图另存为 DXF（或只导出当前楼层的平面）后再打开。"
+                    } else {
+                        "DWG 解析失败（错误码 $code），可能是加密图纸或不受支持的版本。\n" +
+                            "临时办法：在电脑上另存为 DXF 后再打开，其它功能不受影响。"
+                    }
                 )
             }
             val reader = DxfReader().also { it.onProgress = onProgress }

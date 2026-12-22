@@ -7,477 +7,6 @@
     android:background="@color/sp_bg"
     android:orientation="vertical">
 
-    <!--
-        批注控制框：一级工具栏、跨页提示和涂鸦/文字二级菜单全部在这里。
-        它是 PDF 内容框的同级 View，展开时会占用真实布局高度，而不是覆盖 PDF。
-    -->
-    <LinearLayout
-        android:id="@+id/annotation_panel_container"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/bg_annotation_menu_frame"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <View
-            android:id="@+id/divider_line"
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/sp_line" />
-
-        <LinearLayout
-            android:id="@+id/ll_edit_tools_row"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:paddingStart="5dp"
-            android:paddingEnd="5dp"
-            android:background="@android:color/transparent"
-            android:gravity="center"
-            android:orientation="horizontal">
-
-            <ImageView
-                android:id="@+id/iv_tool_drag"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="5dp"
-                android:layout_marginEnd="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_tool_cell"
-                android:contentDescription="拖动 PDF"
-                android:padding="12dp"
-                android:src="@drawable/ic_hand" />
-
-            <ImageView
-                android:id="@+id/iv_tool_doodle"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="5dp"
-                android:layout_marginEnd="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_tool_cell"
-                android:contentDescription="涂鸦和图形"
-                android:padding="12dp"
-                android:src="@drawable/ic_doodle" />
-
-            <ImageView
-                android:id="@+id/iv_tool_text"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="5dp"
-                android:layout_marginEnd="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_tool_cell"
-                android:contentDescription="文字批注"
-                android:padding="12dp"
-                android:src="@drawable/ic_text" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/tv_annotation_page_warning"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@color/sp_warn_bg"
-            android:gravity="center_vertical"
-            android:minHeight="34dp"
-            android:paddingStart="12dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="6dp"
-            android:text="提示：每条批注只能位于一个 PDF 页面内，线条、箭头和文字不能跨页。"
-            android:textColor="@color/sp_warn"
-            android:textSize="12sp" />
-
-        <!-- 涂鸦二级菜单：独立占位框，不覆盖 PDF。 -->
-        <LinearLayout
-            android:id="@+id/ll_doodle_properties"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginTop="6dp"
-            android:layout_marginEnd="8dp"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_annotation_submenu_frame"
-            android:orientation="vertical"
-            android:padding="8dp"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:baselineAligned="false"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="3"
-                    android:baselineAligned="false"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:gravity="center"
-                        android:orientation="horizontal">
-
-                        <ImageView
-                            android:id="@+id/iv_pen_drop"
-                            android:layout_width="18dp"
-                            android:layout_height="18dp"
-                            android:src="@android:drawable/arrow_down_float"
-                            app:tint="@color/sp_icon_dim" />
-
-                        <TextView
-                            android:id="@+id/tv_pen_tool"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:padding="2dp"
-                            android:text="铅笔"
-                            android:textColor="@color/sp_accent_text"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:gravity="center"
-                        android:orientation="horizontal">
-
-                        <ImageView
-                            android:id="@+id/iv_arrow_drop"
-                            android:layout_width="18dp"
-                            android:layout_height="18dp"
-                            android:src="@android:drawable/arrow_down_float"
-                            app:tint="@color/sp_icon_dim" />
-
-                        <TextView
-                            android:id="@+id/tv_arrow_tool"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:padding="2dp"
-                            android:text="单向箭头"
-                            android:textColor="@color/sp_text"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:gravity="center"
-                        android:orientation="horizontal">
-
-                        <ImageView
-                            android:id="@+id/iv_shape_drop"
-                            android:layout_width="18dp"
-                            android:layout_height="18dp"
-                            android:src="@android:drawable/arrow_down_float"
-                            app:tint="@color/sp_icon_dim" />
-
-                        <TextView
-                            android:id="@+id/tv_shape_tool"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:padding="2dp"
-                            android:text="矩形框"
-                            android:textColor="@color/sp_text"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="粗细"
-                        android:textColor="@color/sp_text"
-                        android:textSize="11sp" />
-
-                    <SeekBar
-                        android:id="@+id/seek_doodle_size"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="30"
-                        android:paddingStart="6dp"
-                        android:paddingEnd="6dp"
-                        android:progress="5" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:fillViewport="true"
-                android:scrollbars="none">
-
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="center"
-                    android:orientation="horizontal"
-                    android:paddingTop="4dp"
-                    android:paddingBottom="4dp">
-
-                    <View android:id="@+id/color_black" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#000000" android:elevation="2dp" />
-                    <View android:id="@+id/color_white" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#FFFFFF" android:elevation="2dp" />
-                    <View android:id="@+id/color_gray" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#999999" android:elevation="2dp" />
-                    <View android:id="@+id/color_red" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#F44336" android:elevation="2dp" />
-                    <View android:id="@+id/color_yellow" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#FFEB3B" android:elevation="2dp" />
-                    <View android:id="@+id/color_green" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#4CAF50" android:elevation="2dp" />
-                    <View android:id="@+id/color_blue" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#2196F3" android:elevation="2dp" />
-                    <View android:id="@+id/color_purple" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#9C27B0" android:elevation="2dp" />
-                </LinearLayout>
-            </HorizontalScrollView>
-        </LinearLayout>
-
-        <!-- 文字二级菜单：独立占位框，不覆盖 PDF。 -->
-        <LinearLayout
-            android:id="@+id/ll_text_properties"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginTop="6dp"
-            android:layout_marginEnd="8dp"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_annotation_submenu_frame"
-            android:orientation="vertical"
-            android:padding="8dp"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:baselineAligned="false"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tv_style_bold"
-                        android:layout_width="50dp"
-                        android:layout_height="32dp"
-                        android:gravity="center"
-                        android:text="B"
-                        android:textColor="@color/sp_text_dim"
-                        android:textSize="18sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tv_style_italic"
-                        android:layout_width="50dp"
-                        android:layout_height="32dp"
-                        android:gravity="center"
-                        android:text="I"
-                        android:textColor="@color/sp_text_dim"
-                        android:textSize="18sp"
-                        android:textStyle="italic" />
-
-                    <TextView
-                        android:id="@+id/tv_style_underline"
-                        android:layout_width="50dp"
-                        android:layout_height="32dp"
-                        android:gravity="center"
-                        android:text="U"
-                        android:textColor="@color/sp_text_dim"
-                        android:textSize="18sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="字号"
-                        android:textColor="@color/sp_text"
-                        android:textSize="11sp" />
-
-                    <SeekBar
-                        android:id="@+id/seek_text_size"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="50"
-                        android:paddingStart="6dp"
-                        android:paddingEnd="6dp"
-                        android:progress="16" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:fillViewport="true"
-                android:scrollbars="none">
-
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="center"
-                    android:orientation="horizontal"
-                    android:paddingTop="4dp"
-                    android:paddingBottom="4dp">
-
-                    <View android:id="@+id/t_color_black" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#000000" android:elevation="2dp" />
-                    <View android:id="@+id/t_color_white" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#FFFFFF" android:elevation="2dp" />
-                    <View android:id="@+id/t_color_gray" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#999999" android:elevation="2dp" />
-                    <View android:id="@+id/t_color_red" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#F44336" android:elevation="2dp" />
-                    <View android:id="@+id/t_color_yellow" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#FFEB3B" android:elevation="2dp" />
-                    <View android:id="@+id/t_color_green" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#4CAF50" android:elevation="2dp" />
-                    <View android:id="@+id/t_color_blue" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#2196F3" android:elevation="2dp" />
-                    <View android:id="@+id/t_color_purple" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#9C27B0" android:elevation="2dp" />
-                </LinearLayout>
-            </HorizontalScrollView>
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- 搜索控制框：和批注菜单一样占用真实布局高度，不覆盖 PDF。 -->
-    <LinearLayout
-        android:id="@+id/search_panel_container"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/bg_annotation_menu_frame"
-        android:orientation="vertical"
-        android:paddingStart="10dp"
-        android:paddingTop="8dp"
-        android:paddingEnd="10dp"
-        android:paddingBottom="8dp"
-        android:visibility="gone">
-
-        <LinearLayout
-            android:id="@+id/ll_search_query_row"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/tv_search_mode_selector"
-                android:layout_width="108dp"
-                android:layout_height="match_parent"
-                android:background="@drawable/bg_search_control"
-                android:gravity="center"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp"
-                android:text="智能模式 ▾"
-                android:textColor="@color/sp_text"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <EditText
-                android:id="@+id/et_search_keyword"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_search_control"
-                android:hint="输入关键词"
-                android:imeOptions="actionSearch"
-                android:inputType="text"
-                android:maxLines="1"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:selectAllOnFocus="false"
-                android:singleLine="true"
-                android:textColor="@color/sp_text"
-                android:textColorHint="@color/sp_text_dim"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/btn_search_execute"
-                android:layout_width="64dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_search_action"
-                android:gravity="center"
-                android:text="搜索"
-                android:textColor="@color/sp_accent_text"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/tv_search_status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@color/sp_warn_bg"
-            android:gravity="center_vertical"
-            android:minHeight="34dp"
-            android:paddingStart="10dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="6dp"
-            android:textColor="@color/sp_warn"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <LinearLayout
-            android:id="@+id/ll_search_navigation_row"
-            android:layout_width="match_parent"
-            android:layout_height="42dp"
-            android:layout_marginTop="8dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/btn_search_previous"
-                android:layout_width="92dp"
-                android:layout_height="match_parent"
-                android:background="@drawable/bg_search_control"
-                android:gravity="center"
-                android:text="上一个"
-                android:textColor="@color/sp_accent"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tv_search_position"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="8dp"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="0 / 0"
-                android:textColor="@color/sp_text"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/btn_search_next"
-                android:layout_width="92dp"
-                android:layout_height="match_parent"
-                android:background="@drawable/bg_search_control"
-                android:gravity="center"
-                android:text="下一个"
-                android:textColor="@color/sp_accent"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-    </LinearLayout>
 
     <!-- PDF、批注层和阅读控制层位于同一个内容框；控制层按需半透明覆盖。 -->
     <FrameLayout
@@ -750,5 +279,482 @@
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
+        <!--
+            批注控制框：一级工具栏、跨页提示和涂鸦/文字二级菜单全部在这里。
+            v1.0.17：从「根布局顶上独占一行」改成内容框里的浮层——从返回图标那一行下方展开，
+            浮在纸面顶部；不再把整条顶栏往下推，也不再顶到状态栏上。
+        -->
+        <LinearLayout
+            android:id="@+id/annotation_panel_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:elevation="4dp"
+            android:background="@drawable/bg_annotation_menu_frame"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <View
+                android:id="@+id/divider_line"
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/sp_line" />
+
+            <LinearLayout
+                android:id="@+id/ll_edit_tools_row"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:paddingStart="5dp"
+                android:paddingEnd="5dp"
+                android:background="@android:color/transparent"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/iv_tool_drag"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="5dp"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_tool_cell"
+                    android:contentDescription="拖动 PDF"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_hand" />
+
+                <ImageView
+                    android:id="@+id/iv_tool_doodle"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="5dp"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_tool_cell"
+                    android:contentDescription="涂鸦和图形"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_doodle" />
+
+                <ImageView
+                    android:id="@+id/iv_tool_text"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="5dp"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_tool_cell"
+                    android:contentDescription="文字批注"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_text" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tv_annotation_page_warning"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@color/sp_warn_bg"
+                android:gravity="center_vertical"
+                android:minHeight="34dp"
+                android:paddingStart="12dp"
+                android:paddingTop="6dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="6dp"
+                android:text="提示：每条批注只能位于一个 PDF 页面内，线条、箭头和文字不能跨页。"
+                android:textColor="@color/sp_warn"
+                android:textSize="12sp" />
+
+            <!-- 涂鸦二级菜单：独立占位框，不覆盖 PDF。 -->
+            <LinearLayout
+                android:id="@+id/ll_doodle_properties"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginTop="6dp"
+                android:layout_marginEnd="8dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_annotation_submenu_frame"
+                android:orientation="vertical"
+                android:padding="8dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:baselineAligned="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="3"
+                        android:baselineAligned="false"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:id="@+id/iv_pen_drop"
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@android:drawable/arrow_down_float"
+                                app:tint="@color/sp_icon_dim" />
+
+                            <TextView
+                                android:id="@+id/tv_pen_tool"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="2dp"
+                                android:text="铅笔"
+                                android:textColor="@color/sp_accent_text"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:id="@+id/iv_arrow_drop"
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@android:drawable/arrow_down_float"
+                                app:tint="@color/sp_icon_dim" />
+
+                            <TextView
+                                android:id="@+id/tv_arrow_tool"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="2dp"
+                                android:text="单向箭头"
+                                android:textColor="@color/sp_text"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:id="@+id/iv_shape_drop"
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:src="@android:drawable/arrow_down_float"
+                                app:tint="@color/sp_icon_dim" />
+
+                            <TextView
+                                android:id="@+id/tv_shape_tool"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="2dp"
+                                android:text="矩形框"
+                                android:textColor="@color/sp_text"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="粗细"
+                            android:textColor="@color/sp_text"
+                            android:textSize="11sp" />
+
+                        <SeekBar
+                            android:id="@+id/seek_doodle_size"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="30"
+                            android:paddingStart="6dp"
+                            android:paddingEnd="6dp"
+                            android:progress="5" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:fillViewport="true"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp">
+
+                        <View android:id="@+id/color_black" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#000000" android:elevation="2dp" />
+                        <View android:id="@+id/color_white" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#FFFFFF" android:elevation="2dp" />
+                        <View android:id="@+id/color_gray" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#999999" android:elevation="2dp" />
+                        <View android:id="@+id/color_red" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#F44336" android:elevation="2dp" />
+                        <View android:id="@+id/color_yellow" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#FFEB3B" android:elevation="2dp" />
+                        <View android:id="@+id/color_green" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#4CAF50" android:elevation="2dp" />
+                        <View android:id="@+id/color_blue" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#2196F3" android:elevation="2dp" />
+                        <View android:id="@+id/color_purple" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#9C27B0" android:elevation="2dp" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+            </LinearLayout>
+
+            <!-- 文字二级菜单：独立占位框，不覆盖 PDF。 -->
+            <LinearLayout
+                android:id="@+id/ll_text_properties"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginTop="6dp"
+                android:layout_marginEnd="8dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_annotation_submenu_frame"
+                android:orientation="vertical"
+                android:padding="8dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:baselineAligned="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_style_bold"
+                            android:layout_width="50dp"
+                            android:layout_height="32dp"
+                            android:gravity="center"
+                            android:text="B"
+                            android:textColor="@color/sp_text_dim"
+                            android:textSize="18sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tv_style_italic"
+                            android:layout_width="50dp"
+                            android:layout_height="32dp"
+                            android:gravity="center"
+                            android:text="I"
+                            android:textColor="@color/sp_text_dim"
+                            android:textSize="18sp"
+                            android:textStyle="italic" />
+
+                        <TextView
+                            android:id="@+id/tv_style_underline"
+                            android:layout_width="50dp"
+                            android:layout_height="32dp"
+                            android:gravity="center"
+                            android:text="U"
+                            android:textColor="@color/sp_text_dim"
+                            android:textSize="18sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="字号"
+                            android:textColor="@color/sp_text"
+                            android:textSize="11sp" />
+
+                        <SeekBar
+                            android:id="@+id/seek_text_size"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="50"
+                            android:paddingStart="6dp"
+                            android:paddingEnd="6dp"
+                            android:progress="16" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:fillViewport="true"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp">
+
+                        <View android:id="@+id/t_color_black" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#000000" android:elevation="2dp" />
+                        <View android:id="@+id/t_color_white" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#FFFFFF" android:elevation="2dp" />
+                        <View android:id="@+id/t_color_gray" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#999999" android:elevation="2dp" />
+                        <View android:id="@+id/t_color_red" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#F44336" android:elevation="2dp" />
+                        <View android:id="@+id/t_color_yellow" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#FFEB3B" android:elevation="2dp" />
+                        <View android:id="@+id/t_color_green" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#4CAF50" android:elevation="2dp" />
+                        <View android:id="@+id/t_color_blue" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#2196F3" android:elevation="2dp" />
+                        <View android:id="@+id/t_color_purple" android:layout_width="24dp" android:layout_height="24dp" android:layout_marginHorizontal="10dp" android:background="#9C27B0" android:elevation="2dp" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 搜索控制框：与批注菜单同位置，浮在纸面顶部、返回键下方。 -->
+        <LinearLayout
+            android:id="@+id/search_panel_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:elevation="4dp"
+            android:background="@drawable/bg_annotation_menu_frame"
+            android:orientation="vertical"
+            android:paddingStart="10dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="8dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/ll_search_query_row"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tv_search_mode_selector"
+                    android:layout_width="108dp"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_search_control"
+                    android:gravity="center"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:text="智能模式 ▾"
+                    android:textColor="@color/sp_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/et_search_keyword"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_search_control"
+                    android:hint="输入关键词"
+                    android:imeOptions="actionSearch"
+                    android:inputType="text"
+                    android:maxLines="1"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:selectAllOnFocus="false"
+                    android:singleLine="true"
+                    android:textColor="@color/sp_text"
+                    android:textColorHint="@color/sp_text_dim"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/btn_search_execute"
+                    android:layout_width="64dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_search_action"
+                    android:gravity="center"
+                    android:text="搜索"
+                    android:textColor="@color/sp_accent_text"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tv_search_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@color/sp_warn_bg"
+                android:gravity="center_vertical"
+                android:minHeight="34dp"
+                android:paddingStart="10dp"
+                android:paddingTop="6dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="6dp"
+                android:textColor="@color/sp_warn"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/ll_search_navigation_row"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/btn_search_previous"
+                    android:layout_width="92dp"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_search_control"
+                    android:gravity="center"
+                    android:text="上一个"
+                    android:textColor="@color/sp_accent"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tv_search_position"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="0 / 0"
+                    android:textColor="@color/sp_text"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btn_search_next"
+                    android:layout_width="92dp"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_search_control"
+                    android:gravity="center"
+                    android:text="下一个"
+                    android:textColor="@color/sp_accent"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
     </FrameLayout>
 </LinearLayout>

@@ -45,7 +45,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.sheetpad.app.R
 import com.sheetpad.app.data.FileKind
 import com.sheetpad.app.data.LocalScanner
@@ -97,7 +100,12 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                 scanning = false
                 return@launch
             }
-            found = LocalScanner.scan { scanned = it }
+            // v1.0.17：边扫边出列表。扫描器每 200 个文件 / 300ms 回吐一次快照，
+            // 首屏不再是空白的「稍等，正在数文件」，而是在几百毫秒内先铺出已找到的文件。
+            found = LocalScanner.scan(
+                onCount = { scanned = it },
+                onPartial = { partial -> if (partial.size > found.size) found = partial }
+            )
             scanning = false
             // 扫完把已经不在机器上的勾选清掉，免得导入时报"文件不存在"
             val alive = found.mapTo(HashSet()) { it.path }
@@ -109,6 +117,27 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
         if (LocalScanner.cache == null) rescan()
     }
     BackHandler { onDismiss() }
+
+    // v1.0.17：把对话框自己的窗口底色也刷成页面底色。
+    // 以前只给内容加了 statusBarsPadding / navigationBarsPadding，窗口本身还是系统默认色，
+    // 于是顶部状态栏和底部手势条那两条跟页面底色明显割裂。
+    val rootView = LocalView.current
+    LaunchedEffect(Unit) {
+        val window = (rootView.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+        window.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+        )
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setDimAmount(0.72f)
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = Palette.bg.toArgb()
+            window.navigationBarColor = Palette.bg.toArgb()
+        }
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -126,7 +155,22 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RoundIconButton(icon = R.drawable.ic_back, desc = "返回", onClick = onDismiss)
+                // v1.0.17：改成查看页同款圆形按钮（半透明深色圆底 + 1dp 淡描边 + 细箭头），
+                // 和多选态左上那颗圆钮同一套，不再是一枚扁平的小箭头。
+                CircleButton(
+                    onClick = onDismiss,
+                    size = 40.dp,
+                    background = Palette.card,
+                    borderColor = Palette.line
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.ic_back),
+                        contentDescription = "返回",
+                        modifier = Modifier.size(18.dp),
+                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Palette.accent)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
                 Text(
                     "本地文件",
                     fontSize = 18.sp,
@@ -349,26 +393,39 @@ private fun RescanButton(busy: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Canvas(Modifier.size(13.dp)) {
-            val r = size.minDimension / 2f
+        Canvas(Modifier.size(14.dp)) {
+            val color = if (busy) Palette.sub else Palette.accent
+            val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             val c = Offset(size.width / 2f, size.height / 2f)
-            val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round)
-            // 一圈缺口弧 + 箭头，够读出"刷新"的意思
+            val r = size.minDimension / 2f - 1.1.dp.toPx()
+            // v1.0.17：重新画刷新图标。以前是「缺口弧 + 一个随手摆的三角」，
+            // 三角既没落在弧端也没顺着切线，看着像糊了一团。现在箭头严格接在弧的收尾点上、
+            // 朝顺时针切线方向，两道短臂夹角 60°，就是标准的 ↻。
+            val startAngle = 60f
+            val sweep = 270f
             drawArc(
-                color = if (busy) Palette.sub else Palette.accent,
-                startAngle = 60f,
-                sweepAngle = 260f,
+                color = color,
+                startAngle = startAngle,
+                sweepAngle = sweep,
                 useCenter = false,
-                topLeft = Offset(c.x - r + 1f, c.y - r + 1f),
-                size = androidx.compose.ui.geometry.Size((r - 1f) * 2f, (r - 1f) * 2f),
+                topLeft = Offset(c.x - r, c.y - r),
+                size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
                 style = stroke
             )
-            val p = Path().apply {
-                moveTo(c.x + r * 0.62f, c.y - r * 0.86f)
-                lineTo(c.x + r * 1.16f, c.y - r * 0.62f)
-                lineTo(c.x + r * 0.44f, c.y - r * 0.22f)
+            val end = Math.toRadians((startAngle + sweep).toDouble())
+            val tanX = -kotlin.math.sin(end)
+            val tanY = kotlin.math.cos(end)
+            val apex = Offset(
+                c.x + (kotlin.math.cos(end) * (r + 0.16f * r)).toFloat(),
+                c.y + (kotlin.math.sin(end) * (r + 0.16f * r)).toFloat()
+            )
+            val len = r * 0.62f
+            for (delta in doubleArrayOf(150.0, -150.0)) {
+                val a = Math.atan2(tanY, tanX) + Math.toRadians(delta)
+                val bx = apex.x + (kotlin.math.cos(a) * len).toFloat()
+                val by = apex.y + (kotlin.math.sin(a) * len).toFloat()
+                drawLine(color, apex, Offset(bx, by), strokeWidth = stroke.width, cap = StrokeCap.Round)
             }
-            drawPath(p, color = if (busy) Palette.sub else Palette.accent, style = stroke)
         }
         Spacer(Modifier.width(6.dp))
         Text(
@@ -376,24 +433,6 @@ private fun RescanButton(busy: Boolean, onClick: () -> Unit) {
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = if (busy) Palette.sub else Palette.accent
-        )
-    }
-}
-
-@Composable
-private fun RoundIconButton(icon: Int, desc: String, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        androidx.compose.foundation.Image(
-            painter = androidx.compose.ui.res.painterResource(icon),
-            contentDescription = desc,
-            modifier = Modifier.size(20.dp),
-            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Palette.accent)
         )
     }
 }
@@ -449,27 +488,35 @@ private fun FileRow(file: LocalScanner.Found, checked: Boolean, onClick: () -> U
             )
         }
         // 勾选：选中是实心天青圆 + 白勾，未选是半透明白细环（跟首页列表同一套）
-        Canvas(Modifier.size(22.dp)) {
+        Canvas(Modifier.size(24.dp)) {
+            val w = size.width
+            val h = size.height
             val r = size.minDimension / 2f
-            val c = Offset(size.width / 2f, size.height / 2f)
             if (checked) {
                 drawCircle(color = Palette.accent, radius = r)
-                val k = size.minDimension / 24f
-                val p = Path().apply {
-                    moveTo(c.x - 5.4f * k, c.y + 0.2f * k)
-                    lineTo(c.x - 1.6f * k, c.y + 4f * k)
-                    lineTo(c.x + 5.6f * k, c.y - 4.2f * k)
-                }
-                drawPath(
-                    p,
+                // v1.0.17：勾改成按画布比例取点（30%/46%/72%），不再拿 24 视口系数硬乘。
+                // 旧写法在 22dp 画布上勾只有 11dp 宽、笔宽还被放大，实心圆一压就糊成一片，
+                // 真机上看起来就是"蓝圆里没有勾"。现在笔宽跟着半径走，勾高占圆 40%，一定看得见。
+                val sw = r * 0.17f
+                drawLine(
                     color = Color.White,
-                    style = Stroke(width = 2.3f * k, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    start = Offset(w * 0.30f, h * 0.52f),
+                    end = Offset(w * 0.44f, h * 0.66f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = Color.White,
+                    start = Offset(w * 0.44f, h * 0.66f),
+                    end = Offset(w * 0.71f, h * 0.36f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round
                 )
             } else {
                 drawCircle(
                     color = Color(0x4DFFFFFF),
-                    radius = r - 1.5f,
-                    style = Stroke(width = 1.5.dp.toPx())
+                    radius = r - 1.2.dp.toPx(),
+                    style = Stroke(width = 1.4.dp.toPx())
                 )
             }
         }
