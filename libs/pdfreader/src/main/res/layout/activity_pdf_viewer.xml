@@ -32,7 +32,7 @@
       <View
           android:id="@+id/top_scrim"
           android:layout_width="match_parent"
-          android:layout_height="104dp"
+          android:layout_height="160dp"
           android:layout_gravity="top"
           android:background="@drawable/bg_sp_scrim_top"
           android:clickable="false"
@@ -135,7 +135,7 @@
             <View
                 android:id="@+id/bottom_scrim"
                 android:layout_width="match_parent"
-                android:layout_height="132dp"
+                android:layout_height="204dp"
                 android:layout_gravity="bottom"
                 android:background="@drawable/bg_sp_scrim_bottom"
                 android:clickable="false"

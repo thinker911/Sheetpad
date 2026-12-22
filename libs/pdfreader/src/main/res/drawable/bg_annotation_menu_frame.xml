@@ -1,25 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    v1.0.27：只留左右和下三条边，顶边去掉。
-    面板紧贴顶栏那一行展开，四边描边时顶边横贯左右、跟下面的 separator 叠成两条平行线，
-    真机看着就是「框的上方边缘左右还有线条」。
-    做法：外层天青实心打底，内层从顶部齐平、左/右/下各内缩 1dp 盖白 —— 顶边被完全盖住。
+    v1.0.28：恢复四边描边。
+    v1.0.27 曾为了消掉「框的上方边缘左右还有线条」把顶边整条去掉，结果大框顶上光秃秃、缺一条收边。
+    真正的病灶是那条 divider_line：宽 match_parent、直角，两端顶出 12dp 圆角之外，
+    所以圆角左右各露出一小截线头 —— 那条已经在 v1.0.27 删掉，外框描边照旧四边。
     v1.0.19 改法 C：白玻璃 + 天青 52% 描边，与顶栏浮钮同源。
 -->
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
-        <shape android:shape="rectangle">
-            <solid android:color="@color/sp_glass_edge" />
-            <corners android:radius="12dp" />
-        </shape>
-    </item>
-    <item
-        android:left="1dp"
-        android:right="1dp"
-        android:bottom="1dp">
-        <shape android:shape="rectangle">
-            <solid android:color="@color/sp_glass_panel" />
-            <corners android:radius="11dp" />
-        </shape>
-    </item>
-</layer-list>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/sp_glass_panel" />
+    <stroke android:width="1dp" android:color="@color/sp_glass_edge" />
+    <corners android:radius="12dp" />
+</shape>
