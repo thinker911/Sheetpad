@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 二级属性框：白 3% 底 + 1px 描边，比一级面板再沉一档 -->
+<!-- v1.0.19 改法 C：二级属性框在白玻璃上不再叠色，只留 1dp 黑 12% 细边 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/sp_field" />
-    <stroke android:width="1dp" android:color="@color/sp_stroke" />
+    <solid android:color="@android:color/transparent" />
+    <stroke android:width="1dp" android:color="@color/sp_glass_line" />
     <corners android:radius="9dp" />
     <padding
         android:left="2dp"

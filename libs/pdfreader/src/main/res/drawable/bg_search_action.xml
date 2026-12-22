@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 主按钮：12% 天青底 + 1dp 天青描边；不可用时退回字段底 -->
+<!-- v1.0.19 改法 C：主按钮天青实心 + 天青 52% 描边（白玻璃面板里唯一的实色块）；不可用时只留细边 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_enabled="false">
         <shape android:shape="rectangle">
-            <solid android:color="@color/sp_field" />
-            <stroke android:width="1dp" android:color="@color/sp_stroke" />
+            <solid android:color="@android:color/transparent" />
+            <stroke android:width="1dp" android:color="@color/sp_glass_line" />
             <corners android:radius="8dp" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="@color/sp_accent_soft" />
-            <stroke android:width="1dp" android:color="@color/sp_accent" />
+            <solid android:color="@color/sp_accent" />
+            <stroke android:width="1dp" android:color="@color/sp_glass_edge" />
             <corners android:radius="8dp" />
         </shape>
     </item>

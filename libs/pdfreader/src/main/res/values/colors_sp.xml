@@ -31,4 +31,20 @@
     <color name="sp_warn_text">#C6A67C</color>
     <color name="sp_danger">#FF5D5D</color>
     <color name="sp_danger_text">#FF8A8A</color>
+
+    <!--
+        v1.0.19 · 改法 C（同源白玻璃）
+        搜索/批注面板、退出弹窗、页码胶囊一律取顶栏浮钮那一支：白 78% #C7FFFFFF +
+        天青 52% #851FA8E4 描边，色值和 alpha 都不另立。白玻璃上文字必须整套翻深色，
+        所以下面这组 *_on_glass 只在面板/弹窗作用域里用，顶栏、⋯ 菜单等深色元素仍用旧名。
+    -->
+    <color name="sp_glass">#C7FFFFFF</color>
+    <color name="sp_glass_edge">#851FA8E4</color>
+    <!-- 白底上白 12% 的描边看不见，分格细边翻成黑 12% -->
+    <color name="sp_glass_line">#1E0A0E12</color>
+    <color name="sp_text_on_glass">#0D1318</color>
+    <color name="sp_text_dim_on_glass">#5C6B75</color>
+    <color name="sp_icon_on_glass">#5C6B75</color>
+    <color name="sp_accent_on_glass">#0B6E9E</color>
+    <color name="sp_warn_on_glass">#8A5F12</color>
 </resources>

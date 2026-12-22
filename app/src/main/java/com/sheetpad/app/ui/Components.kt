@@ -312,7 +312,7 @@ fun MessagePill(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xF2151C21))
+            .background(Color(0xD9121A20))
             .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(22.dp))
             .padding(horizontal = 18.dp, vertical = 10.dp)
     ) {

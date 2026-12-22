@@ -5,6 +5,13 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -127,13 +134,16 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
         window.setBackgroundDrawable(
             android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
         )
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        window.setDimAmount(0.72f)
-        @Suppress("DEPRECATION")
-        run {
-            window.statusBarColor = Palette.bg.toArgb()
-            window.navigationBarColor = Palette.bg.toArgb()
-        }
+        // v1.0.19：对话框本身就是全屏不透明页面，再压一层 72% dim 只会让边缘（状态栏/手势条）
+        // 和内容区出现色差；targetSdk 36 强制 edge-to-edge 后 setStatusBarColor 也早就无效了。
+        // 改成：不压 dim、装饰窗口不参与系统栏避让，页面底色由 Compose 自己铺到屏幕边缘。
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setDimAmount(0f)
+        window.setLayout(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
@@ -350,14 +360,17 @@ private fun SelectAllButton(all: Boolean, onClick: () -> Unit) {
         Modifier
             .size(40.dp)
             .clip(CircleShape)
+            .background(if (all) Palette.accent else Palette.card)
+            .border(
+                BorderStroke(1.dp, if (all) Palette.accentLine else Palette.line),
+                CircleShape
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Canvas(Modifier.size(40.dp)) {
-            drawCircle(
-                color = if (all) Palette.accent else Color(0x17FFFFFF),
-                radius = size.minDimension / 2f
-            )
+            // v1.0.19：底色与描边交给 Modifier，与左上返回钮完全同材质；
+            // 全选后圆底换天青实心、符号换墨蓝，两态仍然一眼可辨。
             val k = (size.minDimension * 0.56f) / 24f
             val dx = (size.width - 24f * k) / 2f
             val dy = (size.height - 24f * k) / 2f
@@ -381,9 +394,24 @@ private fun SelectAllButton(all: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** 「重新扫描」小胶囊：点了才全量重扫，扫描中显示进度点 */
+/** 「重新扫描」小胶囊：点了才全量重扫，扫描中图标匀速转 */
 @Composable
 private fun RescanButton(busy: Boolean, onClick: () -> Unit) {
+    // v1.0.19：图标换成标准 Material refresh 矢量（整段弧 + 落在切点上的三角），
+    // 手绘的「缺口弧 + 两条 150° 臂」怎么调都像糊了一团。扫描时让它真的转起来。
+    val rotation = if (busy) {
+        val transition = rememberInfiniteTransition(label = "scan-spin")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "scan-angle"
+        ).value
+    } else 0f
+
     Row(
         Modifier
             .height(30.dp)
@@ -393,40 +421,16 @@ private fun RescanButton(busy: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Canvas(Modifier.size(14.dp)) {
-            val color = if (busy) Palette.sub else Palette.accent
-            val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val c = Offset(size.width / 2f, size.height / 2f)
-            val r = size.minDimension / 2f - 1.1.dp.toPx()
-            // v1.0.17：重新画刷新图标。以前是「缺口弧 + 一个随手摆的三角」，
-            // 三角既没落在弧端也没顺着切线，看着像糊了一团。现在箭头严格接在弧的收尾点上、
-            // 朝顺时针切线方向，两道短臂夹角 60°，就是标准的 ↻。
-            val startAngle = 60f
-            val sweep = 270f
-            drawArc(
-                color = color,
-                startAngle = startAngle,
-                sweepAngle = sweep,
-                useCenter = false,
-                topLeft = Offset(c.x - r, c.y - r),
-                size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
-                style = stroke
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_refresh),
+            contentDescription = "重新扫描",
+            modifier = Modifier
+                .size(14.dp)
+                .rotate(rotation),
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(
+                if (busy) Palette.sub else Palette.accent
             )
-            val end = Math.toRadians((startAngle + sweep).toDouble())
-            val tanX = -kotlin.math.sin(end)
-            val tanY = kotlin.math.cos(end)
-            val apex = Offset(
-                c.x + (kotlin.math.cos(end) * (r + 0.16f * r)).toFloat(),
-                c.y + (kotlin.math.sin(end) * (r + 0.16f * r)).toFloat()
-            )
-            val len = r * 0.62f
-            for (delta in doubleArrayOf(150.0, -150.0)) {
-                val a = Math.atan2(tanY, tanX) + Math.toRadians(delta)
-                val bx = apex.x + (kotlin.math.cos(a) * len).toFloat()
-                val by = apex.y + (kotlin.math.sin(a) * len).toFloat()
-                drawLine(color, apex, Offset(bx, by), strokeWidth = stroke.width, cap = StrokeCap.Round)
-            }
-        }
+        )
         Spacer(Modifier.width(6.dp))
         Text(
             if (busy) "扫描中…" else "重新扫描",

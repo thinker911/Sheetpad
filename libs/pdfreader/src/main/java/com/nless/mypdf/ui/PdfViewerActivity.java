@@ -2365,9 +2365,9 @@ public class PdfViewerActivity extends AppCompatActivity {
         ivToolDrag.setSelected(false);
         ivToolDoodle.setSelected(false);
         ivToolText.setSelected(false);
-        ivToolDrag.setColorFilter(android.graphics.Color.parseColor("#7C8A92"));
-        ivToolDoodle.setColorFilter(android.graphics.Color.parseColor("#7C8A92"));
-        ivToolText.setColorFilter(android.graphics.Color.parseColor("#7C8A92"));
+        ivToolDrag.setColorFilter(android.graphics.Color.parseColor("#5C6B75"));
+        ivToolDoodle.setColorFilter(android.graphics.Color.parseColor("#5C6B75"));
+        ivToolText.setColorFilter(android.graphics.Color.parseColor("#5C6B75"));
 
         llDoodleProperties.setVisibility(View.GONE);
         llTextProperties.setVisibility(View.GONE);
@@ -2375,7 +2375,7 @@ public class PdfViewerActivity extends AppCompatActivity {
         switch (newState) {
             case DRAG:
                 ivToolDrag.setSelected(true);
-                ivToolDrag.setColorFilter(android.graphics.Color.parseColor("#7FD3F5"));
+                ivToolDrag.setColorFilter(android.graphics.Color.parseColor("#0B6E9E"));
                 pdfView.setSwipeEnabled(true);
                 if(pdfOverlay != null) {
                     pdfOverlay.setMode(PdfOverlayView.Mode.DRAG);
@@ -2385,7 +2385,7 @@ public class PdfViewerActivity extends AppCompatActivity {
                 break;
             case DOODLE:
                 ivToolDoodle.setSelected(true);
-                ivToolDoodle.setColorFilter(android.graphics.Color.parseColor("#7FD3F5"));
+                ivToolDoodle.setColorFilter(android.graphics.Color.parseColor("#0B6E9E"));
                 llDoodleProperties.setVisibility(View.VISIBLE);
                 pdfView.setSwipeEnabled(false);
                 if(pdfOverlay != null) {
@@ -2397,7 +2397,7 @@ public class PdfViewerActivity extends AppCompatActivity {
                 break;
             case TEXT:
                 ivToolText.setSelected(true);
-                ivToolText.setColorFilter(android.graphics.Color.parseColor("#7FD3F5"));
+                ivToolText.setColorFilter(android.graphics.Color.parseColor("#0B6E9E"));
                 llTextProperties.setVisibility(View.VISIBLE);
                 pdfView.setSwipeEnabled(false);
                 if(pdfOverlay != null) {
@@ -2493,14 +2493,16 @@ public class PdfViewerActivity extends AppCompatActivity {
         android.widget.TextView title = new android.widget.TextView(this);
         title.setText("退出批注模式");
         title.setTextSize(16f);
-        title.setTextColor(0xFFE7EEF3);
+        title.setTextColor(0xFF0D1318);
+        title.setGravity(android.view.Gravity.CENTER);
         title.setTypeface(typefaceBold());
         card.addView(title);
 
         android.widget.TextView message = new android.widget.TextView(this);
         message.setText("确定要放弃未保存的批注并退出吗？");
         message.setTextSize(13f);
-        message.setTextColor(0xFF8A97A3);
+        message.setTextColor(0xFF5C6B75);
+        message.setGravity(android.view.Gravity.CENTER);
         message.setLineSpacing(dp(3), 1f);
         android.widget.LinearLayout.LayoutParams msgLp = new android.widget.LinearLayout.LayoutParams(
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2518,7 +2520,7 @@ public class PdfViewerActivity extends AppCompatActivity {
         android.widget.TextView stay = new android.widget.TextView(this);
         stay.setText("继续批注");
         stay.setTextSize(15f);
-        stay.setTextColor(0xFFDDE7EC);
+        stay.setTextColor(0xFF0B6E9E);
         stay.setGravity(android.view.Gravity.CENTER);
         stay.setBackgroundResource(R.drawable.bg_sp_capsule_ghost);
         stay.setClickable(true);

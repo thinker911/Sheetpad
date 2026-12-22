@@ -237,7 +237,8 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                                 onToggleFavorite = { vm.toggleFavorite(file) }
                             )
                         }
-                        item { Spacer(Modifier.height(24.dp)) }
+                        // v1.0.19：底部 chrome 约 90dp 高（导入卡/消息胶囊 + 28dp 边距），尾部留白要越过它
+                        item { Spacer(Modifier.height(96.dp)) }
                     }
                 }
 
@@ -262,7 +263,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xF2151C21))
+                        .background(Color(0xD9121A20))
                         .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(20.dp))
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -288,7 +289,8 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 28.dp)
+                    // v1.0.19：导入卡在下面时，消息胶囊上移，两块浮层不再叠在一起
+                    .padding(bottom = if (vm.progress != null) 92.dp else 28.dp)
             ) {
                 MessagePill(text)
             }
