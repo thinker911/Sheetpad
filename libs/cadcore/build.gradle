@@ -14,7 +14,15 @@ android {
     // AGP 9 内置 Kotlin 支持，jvmTarget 由 compileOptions 推导
     sourceSets { main { jniLibs.srcDir 'src/main/jniLibs' } }
     packaging { jniLibs { useLegacyPackaging = true } }
-    testOptions { unitTests.all { it.testLogging { showStandardStreams = true } } }
+    testOptions {
+        unitTests.all {
+            it.testLogging { showStandardStreams = true }
+            // 大图诊断要读几百 MB 的 DXF，默认堆不够
+            it.maxHeapSize = '3g'
+            // 诊断参数要从 gradle 命令行透传进测试 JVM
+            it.systemProperty('cad.diagnostic.dxf', System.getProperty('cad.diagnostic.dxf') ?: '')
+        }
+    }
 }
 
 dependencies {

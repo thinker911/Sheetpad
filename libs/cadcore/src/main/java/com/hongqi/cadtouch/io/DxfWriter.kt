@@ -4,6 +4,8 @@ import com.hongqi.cadtouch.model.ArcEntity
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CircleEntity
+import com.hongqi.cadtouch.model.InsertEntity
+import com.hongqi.cadtouch.model.ViewportEntity
 import com.hongqi.cadtouch.model.LineEntity
 import com.hongqi.cadtouch.model.PointEntity
 import com.hongqi.cadtouch.model.PolylineEntity
@@ -135,6 +137,21 @@ class DxfWriter {
                     p(w, 50, num(e.startAngle))
                     p(w, 51, num(e.endAngle))
                 }
+
+                // 块参照：只写 INSERT 一行，块定义另写进 BLOCKS（只读看图不需要回写块，这里留个占位）
+                is InsertEntity -> {
+                    p(w, 0, "INSERT")
+                    p(w, 5, h)
+                    p(w, 8, e.layer)
+                    color(w, e.colorAci)
+                    p(w, 2, e.blockName)
+                    p(w, 10, num(e.position.x)); p(w, 20, num(e.position.y)); p(w, 30, "0.0")
+                    p(w, 41, num(e.scaleX)); p(w, 42, num(e.scaleY)); p(w, 43, num(e.scaleX))
+                    p(w, 50, num(Math.toDegrees(e.rotationRad)))
+                }
+
+                // 视口属于纸面空间对象，导出模型空间时不写
+                is ViewportEntity -> Unit
 
                 is TextEntity -> {
                     p(w, 0, "TEXT")

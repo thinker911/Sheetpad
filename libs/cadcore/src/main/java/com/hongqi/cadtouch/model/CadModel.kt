@@ -175,6 +175,81 @@ data class TextEntity(
 }
 
 /**
+ * 块参照（INSERT）。
+ *
+ * v1.0.13 起不再把块"炸开"成独立图元塞进模型空间：真实施工图里 690 个块参照的
+ * 展开量就是十万级图元，天正图纸里几个匿名块单个就十几万图元，炸开必然被上限截断，
+ * 于是"只画出前半张图"。现在只保留一个变换矩阵，图元留在 [CadBlock] 里一份。
+ *
+ * [bounds] 是块定义包围盒套上本变换后的世界包围盒，读入时算一次，供空间索引与剔除使用。
+ */
+data class InsertEntity(
+    override val layer: String,
+    val blockName: String,
+    val position: Point2,
+    val scaleX: Double = 1.0,
+    val scaleY: Double = 1.0,
+    /** 旋转角，弧度（DXF 里是角度，读入时就换算） */
+    val rotationRad: Double = 0.0,
+    override val colorAci: Int = -1,
+    override val handle: String? = null,
+    val bounds: Bounds? = null
+) : CadEntity() {
+    override fun withLayer(name: String) = copy(layer = name)
+    override fun withColor(aci: Int) = copy(colorAci = aci)
+
+    /** 本块参照把块内坐标送到世界坐标的矩阵 */
+    fun matrix(sx: Double = scaleX, sy: Double = scaleY, rot: Double = rotationRad,
+               p: Point2 = position): Affine = Affine.insert(p, sx, sy, rot)
+
+    val matrix: Affine get() = Affine.insert(position, scaleX, scaleY, rotationRad)
+}
+
+/**
+ * 布局里的视口（VIEWPORT）。
+ *
+ * 纸面空间本身只有图框和视口，真正的大图是"通过视口按比例投影进来的模型空间"。
+ * 以前我们把 VIEWPORT 当不支持的图元直接丢掉，于是点进布局永远是空的。
+ */
+data class ViewportEntity(
+    override val layer: String,
+    val center: Point2,
+    val width: Double,
+    val height: Double,
+    /** 视口里看到的模型空间中心 */
+    val viewCenter: Point2 = Point2(0.0, 0.0),
+    /** 视口高度对应的模型空间长度（0 表示没写，按 1:1 处理） */
+    val viewHeight: Double = 0.0,
+    val rotationRad: Double = 0.0,
+    override val colorAci: Int = -1,
+    override val handle: String? = null
+) : CadEntity() {
+    override fun withLayer(name: String) = copy(layer = name)
+    override fun withColor(aci: Int) = copy(colorAci = aci)
+
+    /** 纸面单位 / 模型单位 */
+    val viewScale: Double
+        get() = if (viewHeight > 1e-9 && height > 1e-9) height / viewHeight else 1.0
+
+    fun boundsBox(): Bounds = Bounds(
+        center.x - width / 2.0, center.y - height / 2.0,
+        center.x + width / 2.0, center.y + height / 2.0
+    )
+}
+
+/**
+ * 一份块定义：块内坐标的图元表 + 块内包围盒。
+ * 同一份定义被任意多个 [InsertEntity] 引用，绘制时按各自的变换画。
+ */
+class CadBlock(
+    val name: String,
+    val entities: List<CadEntity>,
+    val bounds: Bounds?
+) {
+    val hasText: Boolean = entities.any { it is TextEntity }
+}
+
+/**
  * 图纸文档。所有编辑都返回新文档（或原地替换 list），配合快照实现撤销。
  */
 /**
@@ -246,6 +321,14 @@ class CadDocument(
         if (layers.isEmpty()) layers["0"] = CadLayer("0")
     }
 
+    /** 块定义表：块名（大写）→ 定义。v1.0.13 起块参照按引用绘制，不再展开 */
+    val blocks: LinkedHashMap<String, CadBlock> = LinkedHashMap()
+
+    /** 模型空间顶层实体开关表（布局页靠它把模型投影进视口） */
+    var modelMask: BooleanArray? = null
+
+    fun block(name: String): CadBlock? = blocks[name.uppercase()]
+
     /** 布局清单：第一个永远是模型空间（v1.0.11 起） */
     val layouts: MutableList<CadLayout> = ArrayList()
 
@@ -272,7 +355,13 @@ class CadDocument(
             layout.entityIndices?.let { paper.add(it) }
         }
         if (target.isModel) {
-            for (set in paper) for (i in set) if (i in 0 until n) mask[i] = false
+            val own = target.entityIndices
+            if (own != null) {
+                java.util.Arrays.fill(mask, false)
+                for (i in own) if (i in 0 until n) mask[i] = true
+            } else {
+                for (set in paper) for (i in set) if (i in 0 until n) mask[i] = false
+            }
         } else {
             java.util.Arrays.fill(mask, false)
             target.entityIndices?.forEach { i -> if (i in 0 until n) mask[i] = true }
@@ -366,6 +455,9 @@ class CadDocument(
     /** 深拷贝：图元是不可变对象，浅拷贝 list 即可，代价很小 */
     fun deepCopy(): CadDocument {
         val d = CadDocument(LinkedHashMap(layers), ArrayList(entities), units, sourceName, sourceFormat)
+        d.blocks.putAll(blocks)
+        d.modelMask = modelMask
+        d.layouts.addAll(layouts)
         return d
     }
 

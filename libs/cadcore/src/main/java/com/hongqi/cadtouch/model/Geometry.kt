@@ -23,6 +23,9 @@ object Geo {
         )
         is ArcEntity -> arcBounds(e)
         is TextEntity -> textBounds(e)
+        // 块参照的包围盒读入时就按变换算好，这里直接复用
+        is InsertEntity -> e.bounds
+        is ViewportEntity -> e.boundsBox()
     }
 
     private fun arcBounds(a: ArcEntity): Bounds {
@@ -92,6 +95,12 @@ object Geo {
             val b = textBounds(e)
             if (b.contains(p)) 0.0 else b.distanceTo(p)
         }
+        // 块参照内部图元的点选/测量由 CadView 递归进去做，这里只做粗判
+        is InsertEntity -> e.bounds?.distanceTo(p) ?: Double.MAX_VALUE
+        is ViewportEntity -> {
+            val b = e.boundsBox()
+            if (b.contains(p)) 0.0 else b.distanceTo(p)
+        }
     }
 
     /** 对象捕捉点：端点、中点、圆心、象限点 */
@@ -116,6 +125,14 @@ object Geo {
             pointOnCircle(e.center, e.radius, e.endAngle)
         )
         is TextEntity -> listOf(e.position)
+        is InsertEntity -> emptyList()   // 块内捕捉点由 CadView 递归取
+        is ViewportEntity -> {
+            val b = e.boundsBox()
+            listOf(
+                Point2(b.minX, b.minY), Point2(b.maxX, b.minY),
+                Point2(b.maxX, b.maxY), Point2(b.minX, b.maxY), b.center
+            )
+        }
     }
 
     /**
@@ -147,6 +164,20 @@ object Geo {
                 position = tp(e.position),
                 height = e.height * k,
                 rotation = normalizeDeg(e.rotation + angleRadToDeg(rotRad))
+            )
+            // 块参照被移动/复制时整体带过去：位置变换、比例缩放、角度累加
+            is InsertEntity -> e.copy(
+                position = tp(e.position),
+                scaleX = e.scaleX * k,
+                scaleY = e.scaleY * k,
+                rotationRad = e.rotationRad + rotRad
+            )
+            is ViewportEntity -> e.copy(
+                center = tp(e.center),
+                width = e.width * k,
+                height = e.height * k,
+                viewCenter = tp(e.viewCenter),
+                viewHeight = e.viewHeight * k
             )
         }
     }
@@ -229,6 +260,13 @@ object Geo {
                 position = e.position.rotate(rad, center),
                 rotation = normalizeDeg(e.rotation + deg)
             )
+
+            is InsertEntity -> e.copy(
+                position = e.position.rotate(rad, center),
+                rotationRad = e.rotationRad + rad
+            )
+
+            is ViewportEntity -> e.copy(center = e.center.rotate(rad, center), rotationRad = e.rotationRad + rad)
         }
     }
 
@@ -269,7 +307,7 @@ object Geo {
 
             is PolylineEntity -> offsetPolyline(e, distance, sidePoint)
 
-            is TextEntity, is PointEntity -> null
+            is TextEntity, is PointEntity, is InsertEntity, is ViewportEntity -> null
         }
     }
 

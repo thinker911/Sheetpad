@@ -1,18 +1,21 @@
 package com.hongqi.cadtouch.io
 
 import com.hongqi.cadtouch.model.ArcEntity
+import com.hongqi.cadtouch.model.Bounds
+import com.hongqi.cadtouch.model.CadBlock
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CadLayer
 import com.hongqi.cadtouch.model.CadLayout
 import com.hongqi.cadtouch.model.CircleEntity
 import com.hongqi.cadtouch.model.Geo
+import com.hongqi.cadtouch.model.InsertEntity
 import com.hongqi.cadtouch.model.LineEntity
 import com.hongqi.cadtouch.model.Point2
 import com.hongqi.cadtouch.model.PointEntity
 import com.hongqi.cadtouch.model.PolylineEntity
 import com.hongqi.cadtouch.model.TextEntity
-import com.hongqi.cadtouch.model.normalizeDeg
+import com.hongqi.cadtouch.model.ViewportEntity
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
@@ -21,7 +24,9 @@ import java.io.InputStreamReader
 import java.io.StringReader
 import java.nio.charset.Charset
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
 
@@ -29,12 +34,14 @@ import kotlin.math.sin
  * DXF 解析器（纯 Kotlin，无第三方依赖，可在手机上离线跑）。
  *
  * 支持版本：AC1009 ~ AC1032 的常见图元子集
- * 图元：LINE / POINT / LWPOLYLINE / POLYLINE+VERTEX / CIRCLE / ARC /
- *      TEXT / MTEXT / SOLID / 3DFACE / ELLIPSE(离散) / SPLINE(按控制点离散) /
- *      INSERT(展开为实体) / DIMENSION(按匿名块展开)
+ * 图元：LINE / POINT / LWPOLYLINE(含凸度) / POLYLINE+VERTEX(含凸度) / CIRCLE / ARC /
+ *      TEXT / MTEXT / SOLID / 3DFACE / ELLIPSE(离散) / SPLINE(按 NURBS 采样) /
+ *      HATCH(只画边界轮廓) / LEADER / INSERT / DIMENSION(按匿名块) / VIEWPORT
  *
- * 未实现（会在 warnings 中提示）：HATCH 填充、真实颜色(420)、线型虚线段、
- * LWPOLYLINE 的凸度(bulge)圆弧、属性块 ATTRIB。
+ * v1.0.13 的关键变化：**块参照不再展开**。
+ * 之前把 INSERT 递归炸开成独立图元，3900 万字节的天正图纸展开量十万级，
+ * 400000 的硬上限在块内部就被吃光，模型空间一个块都没画出来（实测只剩 6719 个图元）。
+ * 现在 INSERT 只留一个变换矩阵，图元留在块定义里共用一份，绘制时按视口递归裁剪。
  */
 class DxfReader {
 
@@ -58,7 +65,8 @@ class DxfReader {
         }
     }
 
-    private val blocks = LinkedHashMap<String, List<CadEntity>>()
+    /** 块定义原始表（块名大写）：块内图元还没算包围盒、还没解析嵌套参照 */
+    private val rawBlocks = LinkedHashMap<String, List<CadEntity>>()
 
     // ---------------- 布局（v1.0.11，归属判定 v1.0.12 重写） ----------------
     /**
@@ -79,8 +87,6 @@ class DxfReader {
     /** LAYOUT 对象：块记录句柄 -> 布局名（按文件里的 tab 顺序） */
     private val layoutByHandle = LinkedHashMap<String, String>()
     private val warnings = LinkedHashSet<String>()
-    private var expandedCount = 0
-    private val maxExpanded = 400_000
 
     /** 解析进度（0~100），可选；大图在手机上看一眼进度条比干等强 */
     var onProgress: ((Int) -> Unit)? = null
@@ -122,6 +128,7 @@ class DxfReader {
         orphanPaper.clear()
         blockRecordNames.clear()
         layoutByHandle.clear()
+        rawBlocks.clear()
         val cur = Cursor(reader)
 
         while (true) {
@@ -140,6 +147,8 @@ class DxfReader {
             }
         }
 
+        // 块定义解析成"共用一份"的 CadBlock，并把块参照的世界包围盒算出来
+        resolveBlocks(doc)
         doc.ensureLayerRefs()
         if (!doc.layers.containsKey("0")) doc.layers["0"] = CadLayer("0")
         buildLayouts(doc)
@@ -224,8 +233,9 @@ class DxfReader {
     /**
      * OBJECTS 段：只认 LAYOUT。
      *
-     * 一个 LAYOUT 里有两个 330：第一个是字典 owner，真正的图纸空间块记录句柄
-     * 在 AcDbLayout 子类标记之后。所以按"看到 AcDbLayout 之后的 330"取值。
+     * 一个 LAYOUT 里会出现多个 1 和 330：AcDbPlotSettings 那段里 1 是打印样式表名（常常为空），
+     * 真正的布局名在 `100 AcDbLayout` 之后。v1.0.12 取的是"第一个 1"，LibreDWG 转出的图纸
+     * 于是全被命名成空字符串（布局列表里出现一条没有名字的项）——这里改成优先取 AcDbLayout 之后的。
      */
     private fun readObjects(c: Cursor) {
         var type = ""
@@ -235,18 +245,24 @@ class DxfReader {
             if (type != "LAYOUT") return
             val r = rec ?: return
             if (r.isEmpty()) return
-            val name = r.firstOrNull { it.code == 1 }?.value ?: return
+            var afterLayout = false
             var handle = ""
-            var inLayout = false
+            var nameAfter = ""
+            var nameFirst = ""
             for (g in r) {
                 if (g.code == 100 && g.value == "AcDbLayout") {
-                    inLayout = true
+                    afterLayout = true
                     continue
                 }
-                if (inLayout && g.code == 330) handle = g.value.uppercase()
+                if (g.code == 1 && g.value.isNotBlank()) {
+                    if (nameFirst.isEmpty()) nameFirst = g.value
+                    if (afterLayout) nameAfter = g.value
+                }
+                if (afterLayout && g.code == 330) handle = g.value.uppercase()
             }
+            val name = nameAfter.ifEmpty { nameFirst }
             if (handle.isEmpty()) handle = r.lastOrNull { it.code == 330 }?.value?.uppercase() ?: ""
-            if (handle.isNotEmpty()) layoutByHandle[handle] = name
+            if (handle.isNotEmpty() && name.isNotEmpty()) layoutByHandle[handle] = name
         }
 
         while (true) {
@@ -263,57 +279,85 @@ class DxfReader {
     }
 
     /**
-     * 把"图纸空间实体 + LAYOUT 名"拼成布局清单。
+     * 把"图纸空间实体 + LAYOUT 名"拼成布局清单，并标出模型空间的顶层实体。
      *
      * LibreDWG 转出来的 DXF 有时没有 OBJECTS/LAYOUT，这时退化成一条叫"布局"的项，
      * 至少让用户能把图纸空间那堆图框单独拎出来看，而不是永远糊在模型空间上。
      */
     private fun buildLayouts(doc: CadDocument) {
-        // 布局名先按文件顺序建好：没有实体的空布局也要出现在列表里，否则用户会以为图丢了
-        val grouped = LinkedHashMap<String, MutableList<Int>>()
-        for (name in layoutByHandle.values) grouped.getOrPut(name) { ArrayList() }
+        val n = doc.entities.size
+
+        // 每条 LAYOUT 都挂在某个块记录上：*Model_Space 是模型页，其余（*Paper_Space*）是图纸页。
+        // 布局名只认 LAYOUT 里 AcDbLayout 段之后的 1（前面的 1 可能是打印样式表名，常常是空的）。
+        val modelOwners = HashSet<String>()
+        val paperNames = LinkedHashMap<String, MutableList<Int>>()
+        for ((owner, name) in layoutByHandle) {
+            val rec = blockRecordNames[owner]
+            if (rec != null && rec.equals("*Model_Space", true)) {
+                modelOwners.add(owner)
+            } else {
+                paperNames.getOrPut(name) { ArrayList() }
+            }
+        }
+        for ((handle, name) in blockRecordNames) {
+            if (name.equals("*Model_Space", true)) modelOwners.add(handle)
+        }
+
         val orphans = ArrayList<Int>(orphanPaper)
+        val ownerLayout = HashMap<String, String>()
+        for ((owner, name) in layoutByHandle) {
+            if (!modelOwners.contains(owner)) ownerLayout[owner] = name
+        }
 
         for ((owner, ranges) in ownerSets) {
-            val name = layoutByHandle[owner]
+            val name = ownerLayout[owner]
             if (name != null) {
-                grouped.getOrPut(name) { ArrayList() }.addAll(ranges)
+                paperNames.getOrPut(name) { ArrayList() }.addAll(ranges)
                 continue
             }
-            // owner 认不到布局：纸面（67=1 或 *Paper_Space* 块）才算孤儿，模型空间的丢掉
+            if (modelOwners.contains(owner)) continue
+            // 认不到 LAYOUT：纸面（67=1 或 *Paper_Space* 块）才算纸面实体，模型空间的归模型
             val blockName = blockRecordNames[owner]
             val isPaper = ownerPaper.contains(owner) ||
                 (blockName != null && blockName.startsWith("*Paper_Space", ignoreCase = true))
-            if (isPaper) orphans.addAll(ranges)
-        }
-
-        // 一个布局名都没认到：把这堆纸面实体归到一条"布局"，至少能单独看
-        if (grouped.isEmpty() && orphans.isNotEmpty()) {
-            grouped["布局"] = ArrayList(orphans)
-            orphans.clear()
-        }
-        if (grouped.isEmpty()) {
-            doc.layouts.clear()
-            doc.layouts.add(CadLayout("模型空间", isModel = true))
-            doc.applyLayout(null)
-            return
-        }
-
-        val layouts = ArrayList<CadLayout>()
-        layouts.add(CadLayout("模型空间", isModel = true))
-        for ((name, list) in grouped) {
-            layouts.add(CadLayout(name, isModel = false, entityIndices = list.sorted().distinct().toIntArray()))
-        }
-        // 找不到归属的零散纸面实体，并入第一条具名布局，避免"看不见也选不到"
-        if (orphans.isNotEmpty()) {
-            val first = layouts.getOrNull(1)
-            if (first != null) {
-                val merged = (first.entityIndices?.toList().orEmpty() + orphans).sorted().distinct().toIntArray()
-                layouts[1] = CadLayout(first.name, isModel = false, entityIndices = merged)
+            if (isPaper) {
+                val first = paperNames.keys.firstOrNull()
+                if (first != null) paperNames.getValue(first).addAll(ranges) else orphans.addAll(ranges)
             }
         }
+
+        // 一页纸面都没认到：把这堆纸面实体归到一条"布局"，至少能单独看
+        if (paperNames.isEmpty() && orphans.isNotEmpty()) {
+            paperNames["布局"] = ArrayList(orphans)
+            orphans.clear()
+        }
+        // 认不到布局的零散纸面实体，并入第一条具名布局，避免"看不见也选不到"
+        if (orphans.isNotEmpty()) {
+            val first = paperNames.keys.firstOrNull()
+            if (first != null) paperNames.getValue(first).addAll(orphans)
+            else paperNames["布局"] = ArrayList(orphans)
+        }
+
+        // 模型页 = 所有没被任何纸面布局占用的实体（布局视口要靠它把模型投影进纸面）
+        val mask = BooleanArray(n) { true }
+        for (list in paperNames.values) for (i in list) if (i in 0 until n) mask[i] = false
+        var modelCount = 0
+        for (b in mask) if (b) modelCount++
+        val modelIndices = IntArray(modelCount)
+        var k = 0
+        for (i in 0 until n) if (mask[i]) modelIndices[k++] = i
+
+        val layouts = ArrayList<CadLayout>()
+        layouts.add(CadLayout("模型空间", isModel = true, entityIndices = modelIndices))
+        for ((name, list) in paperNames) {
+            layouts.add(
+                CadLayout(name, isModel = false, entityIndices = list.sorted().distinct().toIntArray())
+            )
+        }
+
         doc.layouts.clear()
         doc.layouts.addAll(layouts)
+        doc.modelMask = mask
         doc.applyLayout(null)
     }
 
@@ -379,18 +423,17 @@ class DxfReader {
 
         fun flush() {
             val r = rec ?: return
-            if (r.isEmpty()) return
             when (type) {
                 "BLOCK" -> {
                     blockName = r.firstOrNull { it.code == 2 }?.value?.uppercase()
                     acc.clear()
                 }
                 "ENDBLK" -> {
-                    blockName?.let { blocks[it] = acc.toList() }
+                    blockName?.let { rawBlocks[it] = acc.toList() }
                     blockName = null
                     acc.clear()
                 }
-                else -> acc.addAll(parseEntities(type, r))
+                else -> if (r.isNotEmpty()) acc.addAll(parseEntities(type, r))
             }
         }
 
@@ -414,7 +457,6 @@ class DxfReader {
         var rec: MutableList<G>? = null
         var polyHeader: List<G>? = null
         val vertices = ArrayList<List<G>>()
-        var skipAttribs = false
 
         fun finishPolyline() {
             val h = polyHeader ?: return
@@ -422,14 +464,19 @@ class DxfReader {
             val color = h.firstOrNull { it.code == 62 }?.value?.toIntOrNull()?.let { abs(it) } ?: -1
             val flags = h.firstOrNull { it.code == 70 }?.value?.toIntOrNull() ?: 0
             val pts = ArrayList<Point2>(vertices.size)
+            val bulges = ArrayList<Double>(vertices.size)
             for (v in vertices) {
                 val x = v.firstOrNull { it.code == 10 }?.value?.toDoubleOrNull() ?: continue
                 val y = v.firstOrNull { it.code == 20 }?.value?.toDoubleOrNull() ?: continue
                 pts.add(Point2(x, y))
+                bulges.add(v.firstOrNull { it.code == 42 }?.value?.toDoubleOrNull() ?: 0.0)
             }
             if (pts.size >= 2) {
+                val closed = (flags and 1) != 0
                 val start = doc.entities.size
-                doc.entities.add(PolylineEntity(layer, pts, (flags and 1) != 0, color))
+                doc.entities.add(
+                    PolylineEntity(layer, bulgePoints(pts, bulges, closed), closed, color)
+                )
                 noteOwner(h, start, doc.entities.size)
             }
             polyHeader = null
@@ -438,13 +485,9 @@ class DxfReader {
 
         fun flush() {
             val r = rec ?: return
-            if (r.isEmpty()) return
             when (type) {
                 "VERTEX" -> if (polyHeader != null) vertices.add(r)
-                "SEQEND" -> {
-                    finishPolyline()
-                    skipAttribs = false
-                }
+                "SEQEND" -> finishPolyline()
                 "POLYLINE" -> {
                     finishPolyline()
                     polyHeader = r
@@ -455,10 +498,6 @@ class DxfReader {
                     doc.entities.addAll(parseEntities(type, r))
                     noteOwner(r, start, doc.entities.size)
                 }
-            }
-            if (type == "INSERT") {
-                val hasAttribs = (r.firstOrNull { it.code == 66 }?.value?.toIntOrNull() ?: 0) != 0
-                if (hasAttribs) skipAttribs = true
             }
         }
 
@@ -494,6 +533,65 @@ class DxfReader {
         val list = ownerSets.getOrPut(owner) { ArrayList() }
         for (i in start until end) list.add(i)
         if (paper) ownerPaper.add(owner)
+    }
+
+    // ---------------------------------------------------------------- 块定义解析
+
+    /**
+     * 把原始块定义变成可复用的 [CadBlock]，顺带算出每个块参照的世界包围盒。
+     *
+     * 递归只走"实体真正引用到的块"，没人引用的块定义直接丢掉。
+     * 这一步很值：真实施工图里两千多个块定义绝大多数是历史垃圾，全留着既费内存
+     * 又会让包围盒算错。
+     */
+    private fun resolveBlocks(doc: CadDocument) {
+        val resolved = LinkedHashMap<String, CadBlock>()
+        val boundsCache = HashMap<String, Bounds?>()
+        val visiting = HashSet<String>()
+
+        fun resolve(name: String): Bounds? {
+            val key = name.uppercase()
+            if (boundsCache.containsKey(key)) return boundsCache[key]
+            if (!visiting.add(key)) return null          // 循环引用
+            val raw = rawBlocks[key]
+            if (raw == null) {
+                visiting.remove(key)
+                boundsCache[key] = null
+                return null
+            }
+            var acc: Bounds? = null
+            val out = ArrayList<CadEntity>(raw.size)
+            for (e in raw) {
+                if (e is InsertEntity) {
+                    val childBounds = resolve(e.blockName)
+                    val withBounds = if (childBounds == null) e
+                    else e.copy(bounds = e.matrix.mapBounds(childBounds))
+                    out.add(withBounds)
+                    val b = withBounds.bounds
+                    if (b != null) acc = acc?.union(b) ?: b
+                } else {
+                    out.add(e)
+                    val b = Geo.boundsOf(e)
+                    if (b != null) acc = acc?.union(b) ?: b
+                }
+            }
+            visiting.remove(key)
+            boundsCache[key] = acc
+            resolved[key] = CadBlock(key, out, acc)
+            return acc
+        }
+
+        // 先把顶层实体里的块参照都解析一遍（同时把包围盒补进 InsertEntity）
+        val n = doc.entities.size
+        for (i in 0 until n) {
+            val e = doc.entities[i]
+            if (e is InsertEntity) {
+                val b = resolve(e.blockName)
+                if (b != null) doc.entities[i] = e.copy(bounds = e.matrix.mapBounds(b))
+            }
+        }
+        doc.blocks.putAll(resolved)
+        rawBlocks.clear()
     }
 
     // ---------------------------------------------------------------- 图元工厂
@@ -534,18 +632,26 @@ class DxfReader {
 
             "LWPOLYLINE" -> {
                 val pts = ArrayList<Point2>()
+                val bulges = ArrayList<Double>()
                 var x: Double? = null
+                var bulge = 0.0
                 for (item in g) {
                     when (item.code) {
                         10 -> x = item.value.toDoubleOrNull()
                         20 -> {
                             val y = item.value.toDoubleOrNull()
-                            if (x != null && y != null) pts.add(Point2(x!!, y))
+                            if (x != null && y != null) {
+                                pts.add(Point2(x!!, y))
+                                bulges.add(bulge)
+                                bulge = 0.0
+                            }
                         }
+                        42 -> bulge = item.value.toDoubleOrNull() ?: 0.0
                     }
                 }
                 if (pts.size >= 2) {
-                    listOf(PolylineEntity(byLayer, pts, (i(70) and 1) != 0, colorAci, handle))
+                    val closed = (i(70) and 1) != 0
+                    listOf(PolylineEntity(byLayer, bulgePoints(pts, bulges, closed), closed, colorAci, handle))
                 } else emptyList()
             }
 
@@ -594,7 +700,7 @@ class DxfReader {
                 val ratio = d(40, 1.0).let { if (it <= 0) 1.0 else it }
                 val start = d(41, 0.0)
                 val end = d(42, Math.PI * 2)
-                val majorLen = kotlin.math.hypot(mx, my)
+                val majorLen = hypot(mx, my)
                 if (majorLen <= 0) emptyList() else {
                     val rot = kotlin.math.atan2(my, mx)
                     val steps = 72
@@ -617,9 +723,11 @@ class DxfReader {
                 }
             }
 
+            // 样条：按 NURBS（de Boor）真实采样，老实现直接把控制点连成折线，弧线墙是歪的
             "SPLINE" -> {
                 val ctrl = ArrayList<Point2>()
                 val fit = ArrayList<Point2>()
+                val knots = ArrayList<Double>()
                 var x: Double? = null
                 for (item in g) {
                     when (item.code) {
@@ -633,14 +741,109 @@ class DxfReader {
                             val y = item.value.toDoubleOrNull()
                             if (x != null && y != null) fit.add(Point2(x!!, y))
                         }
+                        40 -> item.value.toDoubleOrNull()?.let { knots.add(it) }
                     }
                 }
-                val src = if (ctrl.size >= 2) ctrl else fit
-                if (src.size >= 2) listOf(PolylineEntity(byLayer, src, false, colorAci, handle))
+                val degree = i(71, 3).coerceIn(1, 3)
+                val curve = when {
+                    ctrl.size >= degree + 1 -> nurbsSample(ctrl, knots, degree)
+                    fit.size >= 2 -> fit
+                    ctrl.size >= 2 -> ctrl
+                    else -> emptyList()
+                }
+                if (curve.size >= 2) listOf(PolylineEntity(byLayer, curve, false, colorAci, handle))
                 else emptyList()
             }
 
-            "INSERT", "DIMENSION" -> expandBlock(byLayer, g)
+            // 填充：只画边界轮廓（只读看图够用，不解析图案线）
+            "HATCH" -> {
+                val pts = ArrayList<Point2>()
+                var x: Double? = null
+                for (item in g) {
+                    if (item.code == 10) x = item.value.toDoubleOrNull()
+                    else if (item.code == 20) {
+                        val y = item.value.toDoubleOrNull()
+                        if (x != null && y != null) pts.add(Point2(x!!, y))
+                    }
+                }
+                if (pts.size >= 3) listOf(PolylineEntity(byLayer, pts, true, colorAci, handle))
+                else emptyList()
+            }
+
+            // 引线：顶点序列（10/20 重复出现）
+            "LEADER" -> {
+                val pts = ArrayList<Point2>()
+                var x: Double? = null
+                for (item in g) {
+                    if (item.code == 10) x = item.value.toDoubleOrNull()
+                    else if (item.code == 20) {
+                        val y = item.value.toDoubleOrNull()
+                        if (x != null && y != null) pts.add(Point2(x!!, y))
+                    }
+                }
+                if (pts.size >= 2) listOf(PolylineEntity(byLayer, pts, false, colorAci, handle))
+                else emptyList()
+            }
+
+            // 块参照：只留变换矩阵，图元留在块定义里（v1.0.13 的核心改动）
+            "INSERT" -> {
+                val name = s(2)?.uppercase()
+                if (name.isNullOrBlank()) emptyList()
+                else {
+                    val sx = d(41, 1.0).let { if (abs(it) < 1e-9) 1.0 else it }
+                    val sy = d(42, 1.0).let { if (abs(it) < 1e-9) 1.0 else it }
+                    listOf(
+                        InsertEntity(
+                            layer = byLayer,
+                            blockName = name,
+                            position = Point2(d(10), d(20)),
+                            scaleX = sx,
+                            scaleY = sy,
+                            rotationRad = Math.toRadians(d(50)),
+                            colorAci = colorAci,
+                            handle = handle
+                        )
+                    )
+                }
+            }
+
+            // 尺寸标注：几何都在匿名块 *Dxx 里，按块参照画
+            "DIMENSION" -> {
+                val name = s(2)?.uppercase()
+                if (name.isNullOrBlank()) emptyList()
+                else listOf(
+                    InsertEntity(
+                        layer = byLayer,
+                        blockName = name,
+                        position = Point2(d(10), d(20)),
+                        colorAci = colorAci,
+                        handle = handle
+                    )
+                )
+            }
+
+            // 布局视口：纸面空间只有靠它才能看到模型内容
+            "VIEWPORT" -> {
+                // DXF 里 40 是视口高、41 是视口宽；早先按 40=宽 读，非方形视口会横竖颠倒
+                val h = d(40)
+                val w = d(41)
+                val id = i(69)
+                // id=1 是纸面整体视口，画它等于 1:1 把模型糊在图纸上，跳过
+                if (w <= 0 || h <= 0 || id == 1) emptyList()
+                else listOf(
+                    ViewportEntity(
+                        layer = byLayer,
+                        center = Point2(d(10), d(20)),
+                        width = w,
+                        height = h,
+                        viewCenter = Point2(d(12), d(22)),
+                        viewHeight = d(45),
+                        rotationRad = Math.toRadians(d(51)),
+                        colorAci = colorAci,
+                        handle = handle
+                    )
+                )
+            }
 
             else -> {
                 if (type !in SILENT_TYPES) warnings.add("跳过不支持图元：$type")
@@ -649,29 +852,98 @@ class DxfReader {
         }
     }
 
-    private fun expandBlock(insertLayer: String, g: List<G>): List<CadEntity> {
-        fun dd(code: Int, def: Double = 0.0) =
-            g.firstOrNull { it.code == code }?.value?.toDoubleOrNull() ?: def
-
-        val name = g.firstOrNull { it.code == 2 }?.value?.uppercase() ?: return emptyList()
-        val def = blocks[name] ?: return emptyList()
-        val sx = dd(41, 1.0).let { if (it == 0.0) 1.0 else it }
-        val sy = dd(42, 1.0).let { if (it == 0.0) 1.0 else it }
-        val rot = Math.toRadians(dd(50))
-        val tx = dd(10)
-        val ty = dd(20)
-        if (expandedCount + def.size > maxExpanded) {
-            warnings.add("块参照过多，已截断：$name")
-            return emptyList()
-        }
-        expandedCount += def.size
-        return def.map { e ->
-            val t = Geo.transform(e, sx, sy, rot, tx, ty)
-            when {
-                e.layer == "0" -> t.withLayer(insertLayer)
-                else -> t
+    /**
+     * 凸度（bulge）展开：把多段线的圆弧段采样成折线点。
+     * bulge = tan(θ/4)，正数逆时针、负数顺时针；老实现直接丢掉凸度，圆角全变直角。
+     */
+    private fun bulgePoints(pts: List<Point2>, bulges: List<Double>, closed: Boolean): List<Point2> {
+        if (pts.size < 2) return pts
+        val segCount = if (closed) pts.size else pts.size - 1
+        val out = ArrayList<Point2>(pts.size * 2)
+        out.add(pts[0])
+        for (k in 0 until segCount) {
+            val a = pts[k]
+            val b = pts[(k + 1) % pts.size]
+            val bulge = bulges.getOrElse(k) { 0.0 }
+            if (abs(bulge) < 1e-9) {
+                out.add(b)
+                continue
+            }
+            val theta = 4.0 * atan(bulge)
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val chord = hypot(dx, dy)
+            if (chord < 1e-12) {
+                out.add(b)
+                continue
+            }
+            val radius = chord / (2.0 * abs(sin(theta / 2.0)))
+            val mx = (a.x + b.x) / 2.0
+            val my = (a.y + b.y) / 2.0
+            val nx = -dy / chord
+            val ny = dx / chord
+            val h = radius * cos(theta / 2.0)
+            val sign = if (theta > 0) 1.0 else -1.0
+            val cx = mx + nx * h * sign
+            val cy = my + ny * h * sign
+            val a0 = kotlin.math.atan2(a.y - cy, a.x - cx)
+            val steps = max(4, minOf(24, (abs(theta) * 8).toInt()))
+            for (t in 1..steps) {
+                val ang = a0 + theta * t / steps
+                out.add(Point2(cx + radius * cos(ang), cy + radius * sin(ang)))
             }
         }
+        return out
+    }
+
+    /**
+     * NURBS 采样（de Boor 算法）。
+     * knots 数量不对（LibreDWG 有时不写）就退化成夹紧均匀节点向量。
+     */
+    private fun nurbsSample(ctrl: List<Point2>, knotsIn: List<Double>, degree: Int): List<Point2> {
+        val n = ctrl.size
+        val p = degree.coerceAtMost(n - 1)
+        val knots = ArrayList<Double>(n + p + 2)
+        if (knotsIn.size == n + p + 2) {
+            knots.addAll(knotsIn)
+        } else {
+            for (i in 0..p) knots.add(0.0)
+            val inner = n - p - 1
+            for (i in 1..inner) knots.add(i.toDouble() / (inner + 1))
+            for (i in 0..p) knots.add(1.0)
+        }
+        val uStart = knots[p]
+        val uEnd = knots[n]
+        if (uEnd <= uStart) return ctrl
+
+        val samples = (n * 4).coerceIn(8, 400)
+        val out = ArrayList<Point2>(samples + 1)
+        val d = Array(p + 1) { Point2(0.0, 0.0) }
+        for (s in 0..samples) {
+            val u = uStart + (uEnd - uStart) * s / samples
+            var k = p
+            for (i in p until n) {
+                if (u >= knots[i] && u <= knots[i + 1]) {
+                    k = i
+                    break
+                }
+                if (u > knots[i + 1]) k = i + 1
+            }
+            k = k.coerceIn(p, n - 1)
+            for (j in 0..p) d[j] = ctrl[(k - p + j).coerceIn(0, n - 1)]
+            for (r in 1..p) {
+                for (j in p downTo r) {
+                    val denom = knots[k + 1 + j - r] - knots[k + j - p]
+                    val alpha = if (abs(denom) < 1e-12) 0.0 else (u - knots[k + j - p]) / denom
+                    d[j] = Point2(
+                        (1 - alpha) * d[j - 1].x + alpha * d[j].x,
+                        (1 - alpha) * d[j - 1].y + alpha * d[j].y
+                    )
+                }
+            }
+            out.add(d[p])
+        }
+        return out
     }
 
     private fun cleanMText(raw: String): String {
@@ -687,9 +959,12 @@ class DxfReader {
     }
 
     private companion object {
+        /** 这些是结构标记或明确不画的图元，不当成"缺功能"报警 */
         val SILENT_TYPES = setOf(
             "HATCH", "VIEWPORT", "ATTDEF", "SEQEND", "VERTEX", "BLOCK", "ENDBLK",
-            "ENDSEC", "SECTION", "TABLE", "ENDTAB", "LAYER", "STYLE", "LTYPE"
+            "ENDSEC", "SECTION", "TABLE", "ENDTAB", "LAYER", "STYLE", "LTYPE",
+            "ACAD_TABLE", "MLEADER", "WIPEOUT", "HELIX", "REGION", "3DSOLID",
+            "BODY", "MULTILEADER", "OLE2FRAME", "IMAGE", "PDFUNDERLAY", "XLINE", "RAY"
         )
     }
 }

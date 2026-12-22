@@ -11,19 +11,23 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import com.hongqi.cadtouch.model.Affine
 import com.hongqi.cadtouch.model.ArcEntity
 import com.hongqi.cadtouch.model.Bounds
+import com.hongqi.cadtouch.model.CadBlock
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CadLayer
 import com.hongqi.cadtouch.model.CircleEntity
 import com.hongqi.cadtouch.model.EntityList
 import com.hongqi.cadtouch.model.Geo
+import com.hongqi.cadtouch.model.InsertEntity
 import com.hongqi.cadtouch.model.LineEntity
 import com.hongqi.cadtouch.model.Point2
 import com.hongqi.cadtouch.model.PointEntity
 import com.hongqi.cadtouch.model.PolylineEntity
 import com.hongqi.cadtouch.model.TextEntity
+import com.hongqi.cadtouch.model.ViewportEntity
 import com.hongqi.cadtouch.render.AciColors
 import com.hongqi.cadtouch.render.CadRenderer
 import com.hongqi.cadtouch.render.SpatialIndex
@@ -406,14 +410,15 @@ class CadView @JvmOverloads constructor(
 
         val d = doc
         if (d != null) {
+            textBuffer.clear()
             canvas.save()
             canvas.translate(offsetX, offsetY)
             canvas.scale(scale.toFloat(), -scale.toFloat())
-            drawEntities(canvas, d)
+            drawTopLevel(canvas, d)
             drawDraft(canvas)
             drawOpPreview(canvas)
             canvas.restore()
-            drawTexts(canvas, d)
+            drawTexts(canvas)
             drawSelectionOverlay(canvas)
         }
 
@@ -499,34 +504,224 @@ class CadView @JvmOverloads constructor(
         return best
     }
 
-    private fun drawEntities(canvas: Canvas, d: CadDocument) {
+    // ------------------------------------------------------------ 分组绘制（v1.0.13 块实例）
+
+    /** 块参照最多递归 8 层：真实施工图常见 3~5 层嵌套，再深基本是坏文件的循环引用 */
+    private val maxInsertDepth = 8
+
+    /**
+     * 一份块定义的绘制资源：自己的路径缓存（原点取块心，避免大坐标在 float 上丢精度）、
+     * 自己的空间索引（大块局部放大时靠它把没进视野的图元剔掉，索引按需构建）。
+     */
+    private class BlockVisual(val block: CadBlock, val renderer: CadRenderer, val origin: Point2) {
+        private var idx: SpatialIndex? = null
+        fun index(): SpatialIndex = idx ?: SpatialIndex(block.entities, block.bounds).also { idx = it }
+    }
+
+    /** 只留最近用到的 8 块：块定义的索引与路径都很贵，全缓存会吃光内存 */
+    private val blockVisuals = object : LinkedHashMap<String, BlockVisual>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, BlockVisual>): Boolean =
+            size > 8
+    }
+
+    private fun visualOf(d: CadDocument, name: String): BlockVisual? {
+        val key = name.uppercase()
+        blockVisuals[key]?.let { if (it.block === d.blocks[key]) return it }
+        val block = d.block(key) ?: return null
+        val origin = block.bounds?.center ?: Point2(0.0, 0.0)
+        val visual = BlockVisual(block, CadRenderer().also { it.setOrigin(origin) }, origin)
+        blockVisuals[key] = visual
+        return visual
+    }
+
+    /** 待绘制的文字：世界坐标 + 屏幕字号 + 旋转角（块内的文字也要跟着变换走） */
+    private class TextDraw(
+        val text: TextEntity,
+        val wx: Double,
+        val wy: Double,
+        val rotDeg: Float,
+        val sizePx: Float,
+        val color: Int,
+        val clip: Bounds?
+    )
+
+    private val textBuffer = ArrayList<TextDraw>(256)
+
+    /** 模型空间子集：布局页把模型按视口比例投影进图纸时用 */
+    private var modelList: List<CadEntity>? = null
+    private var modelIndex: SpatialIndex? = null
+    private var modelFor: CadDocument? = null
+    private var modelMaskRef: BooleanArray? = null
+
+    private fun modelSubset(d: CadDocument): Pair<List<CadEntity>, SpatialIndex>? {
+        val mask = d.modelMask ?: return null
+        val cached = modelList
+        val cachedIndex = modelIndex
+        if (cached != null && cachedIndex != null && modelFor === d && modelMaskRef === mask) {
+            return cached to cachedIndex
+        }
+        val list = ArrayList<CadEntity>(d.entities.size)
+        for ((i, e) in d.entities.withIndex()) if (mask.getOrElse(i) { false }) list.add(e)
+        val index = SpatialIndex(list, null)
+        modelList = list
+        modelIndex = index
+        modelFor = d
+        modelMaskRef = mask
+        return list to index
+    }
+
+    private val groupMatrix = android.graphics.Matrix()
+
+    private fun worldViewBounds(): Bounds {
         val vr = visibleWorldRect()
-        val view = SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
-        val minStroke = (1.1f / scale).toFloat()
-        val ptRadius = (2.6f / scale).toFloat()
-        indexOf(d).forEachIn(view) { e, _ ->
-            if (!allowed(d, e)) return@forEachIn
+        return SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
+    }
+
+    /**
+     * 把一组图元画到画布上。
+     *
+     * @param toWorld 这组图元所在空间到世界坐标的变换（顶层是单位阵，块内是块参照的矩阵）
+     * @param spatialOrigin 这组图元路径缓存用的原点（路径坐标 = 图元坐标 - spatialOrigin）
+     * @param applyLayoutMask 只有顶层要按当前布局过滤，块内图元一律跟随块参照
+     */
+    private fun drawGroup(
+        canvas: Canvas,
+        d: CadDocument,
+        entities: List<CadEntity>,
+        index: SpatialIndex?,
+        pathRenderer: CadRenderer,
+        spatialOrigin: Point2,
+        toWorld: Affine,
+        worldView: Bounds,
+        applyLayoutMask: Boolean,
+        depth: Int,
+        clipWorld: Bounds?
+    ) {
+        val inv = toWorld.inverse()
+        val localView = if (inv != null) inv.mapBounds(worldView) else worldView
+        val unit = ((scale * toWorld.scaleX).takeIf { it > 0.0 && it.isFinite() } ?: scale).toFloat()
+        val o = toWorld.apply(spatialOrigin)
+
+        groupMatrix.setValues(
+            floatArrayOf(
+                toWorld.a.toFloat(), toWorld.c.toFloat(), (o.x - renderer.origin.x).toFloat(),
+                toWorld.b.toFloat(), toWorld.d.toFloat(), (o.y - renderer.origin.y).toFloat(),
+                0f, 0f, 1f
+            )
+        )
+
+        canvas.save()
+        canvas.concat(groupMatrix)
+        if (clipWorld != null && inv != null) {
+            val lb = inv.mapBounds(clipWorld)
+            canvas.clipRect(
+                (lb.minX - spatialOrigin.x).toFloat(), (lb.minY - spatialOrigin.y).toFloat(),
+                (lb.maxX - spatialOrigin.x).toFloat(), (lb.maxY - spatialOrigin.y).toFloat()
+            )
+        }
+
+        fun emit(e: CadEntity) {
+            if (applyLayoutMask && !allowed(d, e)) return
             val layer = d.layerOf(e.layer)
-            if (layer.visible) {
-                if (e is PointEntity) {
-                    // 点图元用固定屏幕尺寸的小圆点表示，避免随缩放消失
+            if (!layer.visible) return
+            when (e) {
+                is TextEntity -> {
+                    val worldScale = toWorld.scaleY
+                    val sizePx = (e.height * worldScale * scale).toFloat()
+                    if (sizePx in 4f..4000f && textBuffer.size < 8000) {
+                        val wp = toWorld.apply(e.position)
+                        textBuffer.add(
+                            TextDraw(
+                                e, wp.x, wp.y,
+                                (Math.toDegrees(toWorld.rotationRad) + e.rotation).toFloat(),
+                                sizePx, entityColor(e, layer), clipWorld
+                            )
+                        )
+                    }
+                }
+
+                is InsertEntity -> drawInsert(canvas, d, e, toWorld, depth, worldView)
+
+                is ViewportEntity -> if (depth == 0) drawViewport(canvas, d, e, depth)
+
+                is PointEntity -> {
                     fillPaint.color = entityColor(e, layer)
                     canvas.drawCircle(
-                        (e.position.x - renderer.origin.x).toFloat(),
-                        (e.position.y - renderer.origin.y).toFloat(),
-                        ptRadius,
+                        (e.position.x - spatialOrigin.x).toFloat(),
+                        (e.position.y - spatialOrigin.y).toFloat(),
+                        2.6f / unit,
                         fillPaint
                     )
-                } else {
-                    val path = renderer.pathFor(e)
+                }
+
+                else -> {
+                    val path = pathRenderer.pathFor(e)
                     if (path != null) {
                         strokePaint.color = entityColor(e, layer)
-                        strokePaint.strokeWidth = max(minStroke, (layer.lineWeight * 1.6f / scale).toFloat())
+                        strokePaint.strokeWidth = max(1.1f / unit, layer.lineWeight * 1.6f / unit)
                         canvas.drawPath(path, strokePaint)
                     }
                 }
             }
         }
+
+        if (index != null) index.forEachIn(localView) { e, _ -> emit(e) }
+        else for (e in entities) emit(e)
+
+        canvas.restore()
+    }
+
+    /** 顶层：模型空间 / 纸面布局的图元 */
+    private fun drawTopLevel(canvas: Canvas, d: CadDocument) {
+        drawGroup(
+            canvas, d, d.entities, indexOf(d), renderer, renderer.origin,
+            Affine.IDENTITY, worldViewBounds(), applyLayoutMask = true, depth = 0, clipWorld = null
+        )
+    }
+
+    /** 块参照：按矩阵进入块内空间，整块都在视野里就顺序画，否则走块内索引剔除 */
+    private fun drawInsert(
+        canvas: Canvas,
+        d: CadDocument,
+        ins: InsertEntity,
+        toWorldParent: Affine,
+        depth: Int,
+        worldView: Bounds
+    ) {
+        if (depth >= maxInsertDepth) return
+        val visual = visualOf(d, ins.blockName) ?: return
+        val blockBounds = visual.block.bounds ?: return
+        val toWorld = toWorldParent.compose(ins.matrix)
+        val worldBox = toWorld.mapBounds(blockBounds)
+        val fully = worldBox.minX >= worldView.minX && worldBox.maxX <= worldView.maxX &&
+            worldBox.minY >= worldView.minY && worldBox.maxY <= worldView.maxY
+        drawGroup(
+            canvas, d, visual.block.entities,
+            if (fully) null else visual.index(),
+            visual.renderer, visual.origin, toWorld, worldView,
+            applyLayoutMask = false, depth = depth + 1, clipWorld = null
+        )
+    }
+
+    /**
+     * 布局视口：把模型空间按视口比例投影到纸面上。
+     * 以前 VIEWPORT 被当成不支持图元丢掉，所以点进布局永远是空的。
+     */
+    private fun drawViewport(canvas: Canvas, d: CadDocument, vp: ViewportEntity, depth: Int) {
+        if (depth >= maxInsertDepth) return
+        val k = vp.viewScale
+        if (k <= 0 || !k.isFinite()) return
+        val subset = modelSubset(d) ?: return
+        val toWorld = Affine(
+            k, 0.0, 0.0, k,
+            vp.center.x - vp.viewCenter.x * k,
+            vp.center.y - vp.viewCenter.y * k
+        )
+        val clip = vp.boundsBox()
+        drawGroup(
+            canvas, d, subset.first, subset.second, renderer, renderer.origin,
+            toWorld, clip, applyLayoutMask = false, depth = depth + 1, clipWorld = clip
+        )
     }
 
     private fun entityColor(e: CadEntity, layer: CadLayer): Int {
@@ -534,25 +729,29 @@ class CadView @JvmOverloads constructor(
         return AciColors.forDarkCanvas(aci)
     }
 
-    private fun drawTexts(canvas: Canvas, d: CadDocument) {
+    /** 文字统一在屏幕空间画：块内文字已由 [textBuffer] 记下世界位置与旋转 */
+    private fun drawTexts(canvas: Canvas) {
         if (scale <= 0) return
-        val vr = visibleWorldRect()
-        val view = SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
-        indexOf(d).forEachIn(view) { e, _ ->
-            if (e is TextEntity && allowed(d, e)) {
-                val layer = d.layerOf(e.layer)
-                val size = (e.height * scale).toFloat()
-                if (layer.visible && size >= 4f && size <= 4000f) {
-                    textPaint.textSize = size
-                    textPaint.color = entityColor(e, layer)
-                    val cx = worldToScreenX(e.position.x)
-                    val cy = worldToScreenY(e.position.y)
-                    canvas.save()
-                    canvas.rotate(-e.rotation.toFloat(), cx, cy)
-                    canvas.drawText(e.text, cx, cy, textPaint)
-                    canvas.restore()
-                }
+        for (t in textBuffer) {
+            val cx = worldToScreenX(t.wx)
+            val cy = worldToScreenY(t.wy)
+            val clip = t.clip
+            if (clip != null) {
+                val l = worldToScreenX(clip.minX)
+                val r = worldToScreenX(clip.maxX)
+                val top = worldToScreenY(clip.maxY)
+                val bottom = worldToScreenY(clip.minY)
+                if (cx < l - 40f || cx > r + 40f || cy < top - 40f || cy > bottom + 40f) continue
+                canvas.save()
+                canvas.clipRect(l, top, r, bottom)
             }
+            textPaint.textSize = t.sizePx
+            textPaint.color = t.color
+            canvas.save()
+            canvas.rotate(-t.rotDeg, cx, cy)
+            canvas.drawText(t.text.text, cx, cy, textPaint)
+            canvas.restore()
+            if (clip != null) canvas.restore()
         }
     }
 
@@ -768,28 +967,57 @@ class CadView @JvmOverloads constructor(
         notifyStatus(x, y)
     }
 
-    /** 对象捕捉 */
+    private class SnapAcc(var best: Point2?, var bestD: Double)
+
+    /** 对象捕捉：顶层进表，块参照递归进块内（块内端点也要能吸） */
     private fun findSnap(world: Point2): Point2? {
         val d = doc ?: return null
         val tol = 16.0 / scale
-        var best: Point2? = null
-        var bestD = tol
-        // 只查点位附近两倍容差的格子，不再扫全表
-        val box = SpatialIndex.squareAround(world.x, world.y, tol * 2)
-        indexOf(d).forEachIn(box) { e, b ->
-            if (b.distanceTo(world) > tol * 2) return@forEachIn
-            if (!allowed(d, e)) return@forEachIn
+        val acc = SnapAcc(null, tol)
+        collectSnap(d, indexOf(d), d.entities, Affine.IDENTITY, world, tol, acc, 0, true)
+        return acc.best
+    }
+
+    private fun collectSnap(
+        d: CadDocument,
+        index: SpatialIndex,
+        entities: List<CadEntity>,
+        toWorld: Affine,
+        world: Point2,
+        tolWorld: Double,
+        acc: SnapAcc,
+        depth: Int,
+        applyLayoutMask: Boolean
+    ) {
+        if (depth > maxInsertDepth) return
+        val inv = toWorld.inverse() ?: return
+        val local = inv.apply(world)
+        val k = if (toWorld.scaleX > 1e-9) toWorld.scaleX else 1.0
+        val tolLocal = tolWorld / k
+        // 只查点位附近两倍容差的格子，不扫全表
+        val box = SpatialIndex.squareAround(local.x, local.y, tolLocal * 2)
+        index.forEachIn(box) { e, b ->
+            if (b.distanceTo(local) > tolLocal * 2) return@forEachIn
+            if (applyLayoutMask && !allowed(d, e)) return@forEachIn
+            if (e is InsertEntity) {
+                val visual = visualOf(d, e.blockName) ?: return@forEachIn
+                collectSnap(
+                    d, visual.index(), visual.block.entities, toWorld.compose(e.matrix),
+                    world, tolWorld, acc, depth + 1, false
+                )
+                return@forEachIn
+            }
             val layer = d.layerOf(e.layer)
             if (!layer.visible) return@forEachIn
             for (p in Geo.snapPoints(e)) {
-                val dist = p.distanceTo(world)
-                if (dist < bestD) {
-                    bestD = dist
-                    best = p
+                val wp = toWorld.apply(p)
+                val dist = wp.distanceTo(world)
+                if (dist < acc.bestD) {
+                    acc.bestD = dist
+                    acc.best = wp
                 }
             }
         }
-        return best
     }
 
     private fun handleTap(x: Float, y: Float) {

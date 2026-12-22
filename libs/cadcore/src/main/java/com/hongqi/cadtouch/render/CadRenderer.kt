@@ -5,11 +5,13 @@ import android.graphics.Path
 import com.hongqi.cadtouch.model.ArcEntity
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CircleEntity
+import com.hongqi.cadtouch.model.InsertEntity
 import com.hongqi.cadtouch.model.LineEntity
 import com.hongqi.cadtouch.model.Point2
 import com.hongqi.cadtouch.model.PointEntity
 import com.hongqi.cadtouch.model.PolylineEntity
 import com.hongqi.cadtouch.model.TextEntity
+import com.hongqi.cadtouch.model.ViewportEntity
 import java.util.IdentityHashMap
 
 /**
@@ -94,6 +96,21 @@ class CadRenderer {
         }
 
         is TextEntity -> null // 文字在屏幕空间单独绘制
+
+        // 块参照与视口不产生路径：块内容在绘制时按矩阵逐层画出，视口只是纸面上的一个框
+        is InsertEntity -> null
+        is ViewportEntity -> {
+            val b = e.boundsBox()
+            val p0 = local(Point2(b.minX, b.minY))
+            val p1 = local(Point2(b.maxX, b.maxY))
+            Path().apply {
+                moveTo(p0.x.toFloat(), p0.y.toFloat())
+                lineTo(p1.x.toFloat(), p0.y.toFloat())
+                lineTo(p1.x.toFloat(), p1.y.toFloat())
+                lineTo(p0.x.toFloat(), p1.y.toFloat())
+                close()
+            }
+        }
     }
 
     /** 生成一条可复用的画笔（避免每帧 new） */
