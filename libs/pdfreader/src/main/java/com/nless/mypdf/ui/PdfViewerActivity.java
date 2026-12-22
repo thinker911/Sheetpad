@@ -128,7 +128,8 @@ public class PdfViewerActivity extends AppCompatActivity {
     }
 
     /** 顶栏一行的高度，面板浮层的起点按它算。 */
-    private static final int TOP_BAR_HEIGHT_DP = 64;
+    // v1.0.25：64 → 72，三个工具胶囊离顶栏再留 8dp，下面内容跟着下移
+    private static final int TOP_BAR_HEIGHT_DP = 72;
 
     private void applyPanelTopMargin(android.view.View panel, int topMargin) {
         if (panel == null) return;
@@ -224,7 +225,6 @@ public class PdfViewerActivity extends AppCompatActivity {
 
     private LinearLayout llDoodleProperties;
     private TextView tvPenTool, tvArrowTool, tvShapeTool;
-    private ImageView ivPenDrop, ivArrowDrop, ivShapeDrop;
     private SeekBar seekDoodleSize;
 
     private LinearLayout llTextProperties;
@@ -421,9 +421,6 @@ public class PdfViewerActivity extends AppCompatActivity {
         tvPenTool = findViewById(R.id.tv_pen_tool);
         tvArrowTool = findViewById(R.id.tv_arrow_tool);
         tvShapeTool = findViewById(R.id.tv_shape_tool);
-        ivPenDrop = findViewById(R.id.iv_pen_drop);
-        ivArrowDrop = findViewById(R.id.iv_arrow_drop);
-        ivShapeDrop = findViewById(R.id.iv_shape_drop);
         seekDoodleSize = findViewById(R.id.seek_doodle_size);
 
         llTextProperties = findViewById(R.id.ll_text_properties);
@@ -519,25 +516,23 @@ public class PdfViewerActivity extends AppCompatActivity {
         ivToolDoodle.setOnClickListener(v -> switchEditState(EditState.DOODLE));
         ivToolText.setOnClickListener(v -> switchEditState(EditState.TEXT));
 
-        tvPenTool.setOnClickListener(v -> activateDoodleTool(tvPenTool, tvPenTool.getText().toString()));
-        tvArrowTool.setOnClickListener(v -> activateDoodleTool(tvArrowTool, tvArrowTool.getText().toString()));
-        tvShapeTool.setOnClickListener(v -> activateDoodleTool(tvShapeTool, tvShapeTool.getText().toString()));
-
-        ivPenDrop.setOnClickListener(v -> showToolPopup(ivPenDrop, tvPenTool, new String[]{"铅笔", "荧光笔"}));
-        ivArrowDrop.setOnClickListener(v -> showToolPopup(ivArrowDrop, tvArrowTool, new String[]{"单向箭头", "双向箭头"}));
-        ivShapeDrop.setOnClickListener(v -> showToolPopup(ivShapeDrop, tvShapeTool, new String[]{"矩形框", "实心矩形", "圆形"}));
+        // v1.0.25：三个 ▼ 三角去掉，改成胶囊——单击激活当前工具，长按换变体（铅笔/荧光笔…）
+        bindToolChip(tvPenTool, "铅笔", new String[]{"铅笔", "荧光笔"});
+        bindToolChip(tvArrowTool, "单向箭头", new String[]{"箭头", "双向箭头"});
+        bindToolChip(tvShapeTool, "矩形框", new String[]{"矩形", "实心矩形", "圆形"});
+        activateDoodleTool(tvPenTool, "铅笔");
 
         tvStyleBold.setOnClickListener(v -> {
             isTextBold = !isTextBold;
-            tvStyleBold.setTextColor(isTextBold ? android.graphics.Color.parseColor("#0B6E9E") : android.graphics.Color.parseColor("#5C6B75"));
+            tvStyleBold.setTextColor(getColor(isTextBold ? R.color.sp_accent : R.color.sp_text_dim_on_glass));
         });
         tvStyleItalic.setOnClickListener(v -> {
             isTextItalic = !isTextItalic;
-            tvStyleItalic.setTextColor(isTextItalic ? android.graphics.Color.parseColor("#0B6E9E") : android.graphics.Color.parseColor("#5C6B75"));
+            tvStyleItalic.setTextColor(getColor(isTextItalic ? R.color.sp_accent : R.color.sp_text_dim_on_glass));
         });
         tvStyleUnderline.setOnClickListener(v -> {
             isTextUnderline = !isTextUnderline;
-            tvStyleUnderline.setTextColor(isTextUnderline ? android.graphics.Color.parseColor("#0B6E9E") : android.graphics.Color.parseColor("#5C6B75"));
+            tvStyleUnderline.setTextColor(getColor(isTextUnderline ? R.color.sp_accent : R.color.sp_text_dim_on_glass));
         });
 
         seekDoodleSize.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -677,28 +672,61 @@ public class PdfViewerActivity extends AppCompatActivity {
         });
     }
 
+    /**
+     * v1.0.25：搜索模式从系统 PopupMenu（深色系统样式）换成跟 ⋮ 菜单同一套白 95% 玻璃面板：
+     * 同样的圆角、168dp 宽、行高 48dp、墨色字；当前模式用天青加粗标出来。
+     */
     private void showSearchModePopup(View anchor) {
         if (searchInProgress) return;
-        android.widget.PopupMenu popup = new android.widget.PopupMenu(this, anchor);
-        popup.getMenu().add(0, 1, 0, "智能模式");
-        popup.getMenu().add(0, 2, 1, "仅文本模式");
-        popup.getMenu().add(0, 3, 2, "仅扫描模式");
-        popup.setOnMenuItemClickListener(item -> {
-            switch (item.getItemId()) {
-                case 1:
-                    setSelectedSearchMode(PdfSearchMode.TEXT_THEN_OCR, "智能模式");
-                    return true;
-                case 2:
-                    setSelectedSearchMode(PdfSearchMode.TEXT_ONLY, "仅文本模式");
-                    return true;
-                case 3:
-                    setSelectedSearchMode(PdfSearchMode.OCR_ONLY, "仅扫描模式");
-                    return true;
-                default:
-                    return false;
+
+        final String[] labels = new String[]{"智能模式", "仅文本模式", "仅扫描模式"};
+        final PdfSearchMode[] modes = new PdfSearchMode[]{
+                PdfSearchMode.TEXT_THEN_OCR, PdfSearchMode.TEXT_ONLY, PdfSearchMode.OCR_ONLY};
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundResource(R.drawable.bg_sp_menu_panel);
+        int pad = dp(8);
+        panel.setPadding(pad, pad, pad, pad);
+
+        final android.widget.PopupWindow[] holder = new android.widget.PopupWindow[1];
+        for (int k = 0; k < labels.length; k++) {
+            final int idx = k;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), 0, dp(12), 0);
+            row.setBackgroundResource(R.drawable.bg_sp_menu_row);
+            row.setClickable(true);
+
+            boolean current = labels[k].equals(selectedSearchModeLabel);
+            TextView label = new TextView(this);
+            label.setText(labels[k]);
+            label.setTextSize(14f);
+            label.setTextColor(getColor(current ? R.color.sp_accent_on_glass : R.color.sp_text_on_glass));
+            if (current) {
+                label.setTypeface(null, android.graphics.Typeface.BOLD);
             }
-        });
-        popup.show();
+            row.addView(label, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            row.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                setSelectedSearchMode(modes[idx], labels[idx]);
+            });
+            panel.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+        }
+
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(168));
+        android.widget.PopupWindow popup = new android.widget.PopupWindow(
+                panel, width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        popup.setOutsideTouchable(true);
+        popup.setElevation(dp(16));
+        holder[0] = popup;
+        // 锚点是搜索面板左侧那个 108dp 的模式选择器，右对齐会顶出屏幕左边，这里左对齐
+        popup.showAsDropDown(anchor, 0, dp(8), android.view.Gravity.START);
     }
 
     private void setSelectedSearchMode(PdfSearchMode mode, String label) {
@@ -1121,7 +1149,7 @@ public class PdfViewerActivity extends AppCompatActivity {
         final float viewX = event.getX();
         final float viewY = event.getY();
         if (pdfSecurityInfo == null) {
-            Toast.makeText(this, "正在读取文档权限，请稍候…", Toast.LENGTH_SHORT).show();
+            // v1.0.25：读权限是后台默认动作，不再弹提示，读完直接继续
             ensureSecurityInfo(() -> handlePdfLongPressAt(viewX, viewY));
             return;
         }
@@ -1327,30 +1355,53 @@ public class PdfViewerActivity extends AppCompatActivity {
         }
     }
 
-    private void showToolPopup(View anchor, TextView targetText, String[] options) {
+    /**
+     * v1.0.25：胶囊点按逻辑。
+     * 单击 = 用该组默认形态（钢笔 / 箭头 / 矩形）；长按 = 弹变体（荧光笔、双向箭头、实心矩形、圆形）。
+     * 以前这三个名字旁边挂着 ▼，点 ▼ 才是切变体，看着像下拉框，实际点了没下拉。
+     */
+    private void bindToolChip(TextView chip, String defaultTool, String[] variants) {
+        chip.setOnClickListener(v -> activateDoodleTool(chip, defaultTool));
+        chip.setOnLongClickListener(v -> {
+            showToolPopup(chip, variants);
+            return true;
+        });
+    }
+
+    /** 胶囊上的短名（箭头 / 矩形）对上 overlay 认识的长名 */
+    private static String resolveToolName(String label) {
+        switch (label) {
+            case "箭头":
+                return "单向箭头";
+            case "矩形":
+                return "矩形框";
+            default:
+                return label;
+        }
+    }
+
+    private void showToolPopup(View anchor, String[] options) {
         android.widget.PopupMenu popup = new android.widget.PopupMenu(this, anchor);
         for (int i = 0; i < options.length; i++) {
             popup.getMenu().add(0, i, 0, options[i]);
         }
         popup.setOnMenuItemClickListener(item -> {
-            String selected = item.getTitle().toString();
-            targetText.setText(selected);
-            activateDoodleTool(targetText, selected);
+            String selected = resolveToolName(item.getTitle().toString());
+            // 胶囊文字固定写「铅笔 / 箭头 / 矩形」，变体只在内部生效，不再把按钮名改掉
+            activateDoodleTool(anchor instanceof TextView ? (TextView) anchor : tvPenTool, selected);
             return true;
         });
         popup.show();
     }
 
-    private void activateDoodleTool(TextView activeText, String toolName) {
-        tvPenTool.setTextColor(android.graphics.Color.parseColor("#5C6B75"));
-        tvPenTool.setTypeface(null, android.graphics.Typeface.NORMAL);
-        tvArrowTool.setTextColor(android.graphics.Color.parseColor("#5C6B75"));
-        tvArrowTool.setTypeface(null, android.graphics.Typeface.NORMAL);
-        tvShapeTool.setTextColor(android.graphics.Color.parseColor("#5C6B75"));
-        tvShapeTool.setTypeface(null, android.graphics.Typeface.NORMAL);
-
-        activeText.setTextColor(android.graphics.Color.parseColor("#0B6E9E"));
-        activeText.setTypeface(null, android.graphics.Typeface.BOLD);
+    private void activateDoodleTool(TextView activeChip, String toolName) {
+        TextView[] chips = new TextView[]{tvPenTool, tvArrowTool, tvShapeTool};
+        for (TextView chip : chips) {
+            if (chip == null) continue;
+            boolean on = chip == activeChip;
+            chip.setSelected(on);
+            chip.setTextColor(getColor(on ? R.color.sp_accent : R.color.sp_text_on_glass));
+        }
 
         currentActiveTool = toolName;
         if (pdfOverlay != null) {
@@ -1397,10 +1448,15 @@ public class PdfViewerActivity extends AppCompatActivity {
         }
 
         ColorStateList csl = ColorStateList.valueOf(currentDrawColor);
+        // v1.0.25：未达部分也常显一条浅轨（当前色 22% 透明度），否则右边的条被当成空白
+        ColorStateList trackCsl = ColorStateList.valueOf(
+                (currentDrawColor & 0x00FFFFFF) | 0x38000000);
         seekDoodleSize.setProgressTintList(csl);
         seekDoodleSize.setThumbTintList(csl);
+        seekDoodleSize.setProgressBackgroundTintList(trackCsl);
         seekTextSize.setProgressTintList(csl);
         seekTextSize.setThumbTintList(csl);
+        seekTextSize.setProgressBackgroundTintList(trackCsl);
     }
 
     private void setupTextInputCallback() {
@@ -2298,7 +2354,7 @@ public class PdfViewerActivity extends AppCompatActivity {
 
     private void toggleEditMode(boolean enterEdit) {
         if (enterEdit && pdfSecurityInfo == null) {
-            Toast.makeText(this, "正在读取文档权限，请稍候…", Toast.LENGTH_SHORT).show();
+            // v1.0.25：同上，静默补读权限
             ensureSecurityInfo(() -> toggleEditMode(true));
             return;
         }
@@ -2570,7 +2626,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             return;
         }
         if (pdfSecurityInfo == null) {
-            Toast.makeText(this, "正在读取文档权限，请稍候…", Toast.LENGTH_SHORT).show();
+            // v1.0.25：同上，静默补读权限
             ensureSecurityInfo(this::handleSaveAction);
             return;
         }

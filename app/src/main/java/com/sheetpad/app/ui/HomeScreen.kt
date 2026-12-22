@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,11 +46,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -407,11 +413,16 @@ private fun TopBar(
                 )
             }
         } else {
-            CircleButton(onClick = onSettings, modifier = Modifier.align(Alignment.CenterStart)) {
+            // v1.0.25：齿轮钮跟全选钮一套——天青描边 + 天青图标，不再是被压在深底上的白 7% / 灰白
+            CircleButton(
+                onClick = onSettings,
+                modifier = Modifier.align(Alignment.CenterStart),
+                borderColor = Palette.accentLine
+            ) {
                 Icon(
                     painterResource(R.drawable.ic_gear),
                     contentDescription = "设置",
-                    tint = Color(0xFFCBD8DE),
+                    tint = Palette.accent,
                     modifier = Modifier.size(21.dp)
                 )
             }
@@ -717,6 +728,11 @@ private fun DialogButton(
  * 设置：缓存一组（上限 + 清理）+ 关于一组。
  * 缓存的占用每次打开面板都重算，删过文件 / 清过缓存后数字立刻对得上。
  */
+/**
+ * v1.0.25：设置面板从「贴底整宽弹层」改成「贴底、左对齐、屏宽一半」的小面板。
+ * 右侧空白点一下就关；面板里不留任何解释文字，缓存那一行只有「缓存设置 ›」四个字，
+ * 上限、占用、清理按钮全部挪进全屏的缓存设置页（CacheSettingsScreen）。
+ */
 @Composable
 private fun SettingsSheet(
     cacheBytes: Long,
@@ -728,100 +744,211 @@ private fun SettingsSheet(
     onAbout: () -> Unit,
     onLicenses: () -> Unit
 ) {
-    var editLimit by remember { mutableStateOf(false) }
-    var confirmClear by remember { mutableStateOf(false) }
+    var showCache by remember { mutableStateOf(false) }
     val cacheText = formatSize(cacheBytes)
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        if (showCache) {
+            CacheSettingsScreen(
+                cacheBytes = cacheBytes,
+                cacheText = cacheText,
+                cacheCount = cacheCount,
+                cacheLimitMb = cacheLimitMb,
+                onSetLimit = onSetLimit,
+                onClearCache = onClearCache,
+                onBack = { showCache = false }
+            )
+        } else {
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC04070A))
+                    .combinedClickable(onClick = onDismiss)
+            ) {
+                Column(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth(0.5f)
+                        .heightIn(max = maxHeight * 0.82f)
+                        .clip(RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
+                        .background(Color(0xFF141B21))
+                        .border(
+                            BorderStroke(1.dp, Color(0x14FFFFFF)),
+                            RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .combinedClickable(onClick = {})
+                        .padding(horizontal = 8.dp, vertical = 14.dp)
+                ) {
+                    Text(
+                        "设置",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Palette.text,
+                        modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .combinedClickable(onClick = { showCache = true })
+                            .padding(start = 12.dp, end = 10.dp, top = 13.dp, bottom = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("缓存设置", fontSize = 15.sp, color = Palette.text)
+                        ChevronRight(color = Palette.sub)
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "关于",
+                        fontSize = 11.5.sp,
+                        color = Palette.sub,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                    SheetRow("关于阅图", "版本 ${BuildConfig.VERSION_NAME}", onAbout)
+                    SheetRow("开源许可", "GPL-3.0 / LibreDWG / androidx", onLicenses)
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+        }
+    }
+}
+
+/** 20dp 的右向 chevron：用几何中线画，跟左侧文字在垂直中点上对齐（不是字形的基线） */
+@Composable
+private fun ChevronRight(color: Color, size: Dp = 20.dp) {
+    Box(
+        Modifier
+            .size(size)
+            .drawBehind {
+                val w = this.size.width
+                val h = this.size.height
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.38f, h * 0.28f)
+                    lineTo(w * 0.64f, h * 0.50f)
+                    lineTo(w * 0.38f, h * 0.72f)
+                }
+                drawPath(
+                    path = path,
+                    color = color,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = w * 0.095f,
+                        cap = StrokeCap.Round,
+                        join = androidx.compose.ui.graphics.StrokeJoin.Round
+                    )
+                )
+            }
+    )
+}
+
+/**
+ * v1.0.25：全屏缓存设置页。设置面板里那行「缓存设置」点进来就是这里，
+ * 上限、占用、清理按钮和「超出后按最后打开时间清理」这句说明全在这页。
+ */
+@Composable
+private fun CacheSettingsScreen(
+    cacheBytes: Long,
+    cacheText: String,
+    cacheCount: Int,
+    cacheLimitMb: Int,
+    onSetLimit: (Int) -> Unit,
+    onClearCache: () -> Unit,
+    onBack: () -> Unit
+) {
+    var editLimit by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Palette.bg)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(56.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CircleButton(onClick = onBack) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_back),
+                    contentDescription = "返回",
+                    tint = Palette.accent,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Text("缓存设置", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+        }
+
         Column(
             Modifier
-                .fillMaxSize()
-                .background(Color(0xCC04070A))
-                .combinedClickable(onClick = onDismiss)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .navigationBarsPadding()
         ) {
-            Box(Modifier.weight(1f).fillMaxWidth())
-            Column(
+            Spacer(Modifier.height(6.dp))
+            Row(
                 Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .background(Color(0xFF141B21))
-                    .border(
-                        BorderStroke(1.dp, Color(0x14FFFFFF)),
-                        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-                    )
-                    .padding(horizontal = 14.dp, vertical = 14.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Palette.card)
+                    .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(12.dp))
+                    .combinedClickable { editLimit = true }
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                Column(Modifier.weight(1f)) {
+                    Text("缓存上限", fontSize = 15.sp, color = Palette.text)
+                    Spacer(Modifier.height(3.dp))
+                    Text("超出后按最后打开时间清理", fontSize = 12.sp, color = Palette.sub)
+                }
+                Text("$cacheLimitMb M", fontSize = 14.sp, color = Palette.accent)
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Palette.card)
+                    .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("清理缓存", fontSize = 15.sp, color = Palette.text)
+                    Spacer(Modifier.height(3.dp))
+                    Text("当前占用 $cacheText · $cacheCount 张图纸", fontSize = 12.sp, color = Palette.sub)
+                }
                 Box(
                     Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color(0x33FFFFFF))
-                )
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    "设置",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Palette.text,
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                )
-                Spacer(Modifier.height(10.dp))
-
-                Text(
-                    "缓存",
-                    fontSize = 11.5.sp,
-                    color = Palette.sub,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-                SheetRow("缓存上限", "超出后按最后打开时间清理", { editLimit = true }, value = "$cacheLimitMb M")
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Palette.accentSoft)
+                        .combinedClickable(enabled = cacheCount > 0) { confirmClear = true }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("清理缓存", fontSize = 15.sp, color = Palette.text)
-                        Text(
-                            "当前占用 $cacheText · $cacheCount 张图纸",
-                            fontSize = 11.5.sp,
-                            color = Palette.sub,
-                            modifier = Modifier.padding(top = 3.dp)
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Palette.accentSoft)
-                            .combinedClickable(enabled = cacheCount > 0) { confirmClear = true }
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            "清理",
-                            fontSize = 12.5.sp,
-                            color = if (cacheCount > 0) Palette.accent else Palette.sub
-                        )
-                    }
+                    Text(
+                        "清理",
+                        fontSize = 12.5.sp,
+                        color = if (cacheCount > 0) Palette.accent else Palette.sub
+                    )
                 }
-
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "关于",
-                    fontSize = 11.5.sp,
-                    color = Palette.sub,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-                SheetRow("关于阅图", "版本 ${BuildConfig.VERSION_NAME}", onAbout)
-                SheetRow("开源许可", "GPL-3.0 / LibreDWG / androidx", onLicenses)
-                Spacer(Modifier.height(6.dp))
             }
+            Spacer(Modifier.height(20.dp))
         }
     }
 
@@ -832,7 +959,6 @@ private fun SettingsSheet(
             onConfirm = { editLimit = false; onSetLimit(it) }
         )
     }
-
     if (confirmClear) {
         CacheClearDialog(
             text = "将删除 $cacheText 缓存（$cacheCount 张图纸），下次打开需要重新解析。图纸本身不会被删除。",

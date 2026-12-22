@@ -372,7 +372,11 @@
                 android:textColor="@color/sp_warn_on_glass"
                 android:textSize="12sp" />
 
-            <!-- 涂鸦二级菜单：独立占位框，不覆盖 PDF。 -->
+            <!--
+                涂鸦二级菜单：v1.0.25 重排成三行——工具胶囊 / 粗细条 / 颜色。
+                以前是「▼铅笔 ▼单向箭头 ▼矩形框 + 粗细条」挤一行，三角像下拉箭头其实是切工具，
+                三个名字又抢同一行宽度，字挤到 11–12sp 还折。
+            -->
             <LinearLayout
                 android:id="@+id/ll_doodle_properties"
                 android:layout_width="match_parent"
@@ -386,123 +390,83 @@
                 android:padding="8dp"
                 android:visibility="gone">
 
+                <!-- 行 1：三个工具胶囊，未选中 = 透明底 + 黑 12% 边，选中 = 天青 12% 底 + 天青 55% 边 -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:baselineAligned="false"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tv_pen_tool"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_tool_cell"
+                        android:gravity="center"
+                        android:text="铅笔"
+                        android:textColor="@color/sp_accent_on_glass"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tv_arrow_tool"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_tool_cell"
+                        android:gravity="center"
+                        android:text="箭头"
+                        android:textColor="@color/sp_text_on_glass"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tv_shape_tool"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_tool_cell"
+                        android:gravity="center"
+                        android:text="矩形"
+                        android:textColor="@color/sp_text_on_glass"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- 行 2：粗细 + 调节条（占满整行） -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
-                    <LinearLayout
-                        android:layout_width="0dp"
+                    <TextView
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_weight="3"
-                        android:baselineAligned="false"
-                        android:orientation="horizontal">
+                        android:layout_marginStart="4dp"
+                        android:text="粗细"
+                        android:textColor="@color/sp_accent_on_glass"
+                        android:textSize="11sp" />
 
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="match_parent"
-                            android:layout_weight="1"
-                            android:gravity="center"
-                            android:orientation="horizontal">
-
-                            <ImageView
-                                android:id="@+id/iv_pen_drop"
-                                android:layout_width="18dp"
-                                android:layout_height="18dp"
-                                android:src="@android:drawable/arrow_down_float"
-                                app:tint="@color/sp_icon_on_glass" />
-
-                            <TextView
-                                android:id="@+id/tv_pen_tool"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:padding="2dp"
-                                android:text="铅笔"
-                                android:textColor="@color/sp_accent_on_glass"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="match_parent"
-                            android:layout_weight="1"
-                            android:gravity="center"
-                            android:orientation="horizontal">
-
-                            <ImageView
-                                android:id="@+id/iv_arrow_drop"
-                                android:layout_width="18dp"
-                                android:layout_height="18dp"
-                                android:src="@android:drawable/arrow_down_float"
-                                app:tint="@color/sp_icon_on_glass" />
-
-                            <TextView
-                                android:id="@+id/tv_arrow_tool"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:padding="2dp"
-                                android:text="单向箭头"
-                                android:textColor="@color/sp_text_on_glass"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="match_parent"
-                            android:layout_weight="1"
-                            android:gravity="center"
-                            android:orientation="horizontal">
-
-                            <ImageView
-                                android:id="@+id/iv_shape_drop"
-                                android:layout_width="18dp"
-                                android:layout_height="18dp"
-                                android:src="@android:drawable/arrow_down_float"
-                                app:tint="@color/sp_icon_on_glass" />
-
-                            <TextView
-                                android:id="@+id/tv_shape_tool"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:padding="2dp"
-                                android:text="矩形框"
-                                android:textColor="@color/sp_text_on_glass"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <LinearLayout
+                    <SeekBar
+                        android:id="@+id/seek_doodle_size"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="粗细"
-                            android:textColor="@color/sp_text_on_glass"
-                            android:textSize="11sp" />
-
-                        <SeekBar
-                            android:id="@+id/seek_doodle_size"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:max="30"
-                            android:paddingStart="6dp"
-                            android:paddingEnd="6dp"
-                            android:progress="5" />
-                    </LinearLayout>
+                        android:max="30"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="4dp"
+                        android:progress="5" />
                 </LinearLayout>
 
+                <!-- 行 3：颜色 -->
                 <HorizontalScrollView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:fillViewport="true"
                     android:scrollbars="none">
 
