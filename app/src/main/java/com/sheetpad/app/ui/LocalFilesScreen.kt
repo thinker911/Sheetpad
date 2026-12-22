@@ -68,6 +68,7 @@ import com.sheetpad.app.R
 import com.sheetpad.app.data.FileKind
 import com.sheetpad.app.data.LocalScanner
 import com.sheetpad.app.data.label
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -87,9 +88,14 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
 
     var tab by remember { mutableIntStateOf(0) }          // 0 CAD / 1 PDF / 2 ZIP
     val cached = remember { LocalScanner.cache }
-    var scanning by remember { mutableStateOf(cached == null) }
+    // v1.0.29：不再一进页面就自动全机扫描。以前自动扫一旦卡住，界面就只剩「正在扫描…」，
+    // 一个文件都出不来；改成一进页面只显示上次结果，首次要用户主动点一下开始扫。
+    var scanning by remember { mutableStateOf(false) }
+    var everScanned by remember { mutableStateOf(cached != null) }
     var found by remember { mutableStateOf(cached ?: emptyList()) }
     var scanned by remember { mutableIntStateOf(cached?.size ?: 0) }
+    var scannedDirs by remember { mutableIntStateOf(0) }
+    var slowScan by remember { mutableStateOf(false) }
     var denied by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -99,8 +105,11 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
     fun rescan() {
         if (scanning) return
         scanning = true
+        everScanned = true
+        slowScan = false
         denied = false
         scanned = 0
+        scannedDirs = 0
         scope.launch {
             if (!LocalScanner.hasPermission(context)) {
                 denied = true
@@ -109,10 +118,22 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
             }
             // v1.0.17：边扫边出列表。扫描器每 200 个文件 / 300ms 回吐一次快照，
             // 首屏不再是空白的「稍等，正在数文件」，而是在几百毫秒内先铺出已找到的文件。
-            found = LocalScanner.scan(
+            // v1.0.29：15 秒兜底。慢到这种程度时先把「扫描中」摘掉，
+            // 让已经扫到的文件和「这一类没有文件」都能正常显示，后台扫完再刷新一次。
+            val watchdog = launch {
+                delay(15_000L)
+                if (scanning) {
+                    slowScan = true
+                    scanning = false
+                }
+            }
+            val result = LocalScanner.scan(
                 onCount = { scanned = it },
+                onDirs = { scannedDirs = it },
                 onPartial = { partial -> if (partial.size > found.size) found = partial }
             )
+            watchdog.cancel()
+            found = result
             scanning = false
             // 扫完把已经不在机器上的勾选清掉，免得导入时报"文件不存在"
             val alive = found.mapTo(HashSet()) { it.path }
@@ -120,8 +141,9 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
         }
     }
 
+    // 首次进入只查权限、不开扫：没权限直接把「去设置」的出口亮出来
     LaunchedEffect(Unit) {
-        if (LocalScanner.cache == null) rescan()
+        if (!LocalScanner.hasPermission(context)) denied = true
     }
     BackHandler { onDismiss() }
 
@@ -243,7 +265,12 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                 Text(
                     when {
                         denied -> "还没拿到文件读取权限"
-                        scanning -> if (scanned > 0) "正在扫描…已找到 $scanned 个" else "正在扫描…"
+                        !everScanned -> "还没扫描过本机文件"
+                        scanning -> when {
+                            scannedDirs > 0 -> "正在扫描…已看 $scannedDirs 个文件夹 · 找到 $scanned 个"
+                            else -> "正在扫描…"
+                        }
+                        slowScan -> "扫描较慢，先显示已找到的（后台仍在继续）"
                         else -> "共发现 ${shown.size} 个文件"
                     },
                     fontSize = 12.sp,
@@ -275,12 +302,18 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                         }
                     }
                 } else if (shown.isEmpty()) {
-                    Text(
-                        if (scanning) "稍等，正在数文件" else "这一类没有文件",
-                        fontSize = 13.sp,
-                        color = Palette.sub,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                    if (!everScanned) {
+                        StartScanHint(Modifier.align(Alignment.TopCenter)) { rescan() }
+                    } else {
+                        Text(
+                            if (scanning) "稍等，正在数文件"
+                            else if (slowScan) "扫描超过 15 秒还没结果，可点右上「重新扫描」再试"
+                            else "这一类没有文件",
+                            fontSize = 13.sp,
+                            color = Palette.sub,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
                 } else {
                     LazyColumn(Modifier.fillMaxSize()) {
                         items(shown, key = { it.path }) { file ->
@@ -333,6 +366,32 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                     color = if (count > 0) Color(0xFF04222E) else Palette.accent
                 )
             }
+        }
+    }
+}
+
+/**
+ * v1.0.29：首次进入的空态 —— 不再自动开扫，改成一颗明确的「开始扫描本机文件」按钮。
+ * 扫描是重活，让它变成用户主动的一步，卡住时也不会把整个页面锁在「正在扫描…」。
+ */
+@Composable
+private fun StartScanHint(modifier: Modifier = Modifier, onStart: () -> Unit) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("本机会按 CAD / PDF / ZIP 分开列出来，需要先扫一遍", fontSize = 13.sp, color = Palette.sub)
+        Spacer(Modifier.height(14.dp))
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(22.dp))
+                .background(Palette.accent)
+                .clickable(onClick = onStart)
+                .padding(horizontal = 22.dp, vertical = 10.dp)
+        ) {
+            Text("开始扫描本机文件", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFF04222E))
         }
     }
 }

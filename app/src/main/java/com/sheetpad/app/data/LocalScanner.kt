@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -42,6 +43,12 @@ object LocalScanner {
     private const val MAX_DEPTH = 7
     /** 最多收多少个：再多也没人勾，反而拖慢列表 */
     private const val MAX_FILES = 3000
+    private const val TAG = "SheetpadScan"
+
+    /** 列目录用的旁路线程池：卡住的读取不拖累主扫描循环 */
+    private val probePool = java.util.concurrent.Executors.newCachedThreadPool { r ->
+        java.lang.Thread(r, "sheetpad-scan-probe").apply { isDaemon = true }
+    }
 
     /**
      * 按目录名直接跳过的黑名单。
@@ -92,6 +99,21 @@ object LocalScanner {
      * Documents」全塞进队列，同一棵子树要被走三四遍，扩散到几十万文件时就是十几秒的
      * 「正在扫描…」；Download / Documents / Android/media 本来就在根下面，走一遍足够。
      */
+    /**
+     * v1.0.29：带超时的列目录。
+     * 超时就放弃这次读取（线程留在池里自己结束），保证扫描队列继续往下走。
+     */
+    private fun listFilesTimed(dir: File, timeoutMs: Long = 2000L): Array<File>? {
+        val future = probePool.submit(java.util.concurrent.Callable { dir.listFiles() })
+        return try {
+            future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            future.cancel(true)
+            Log.w(TAG, "目录读取超时，跳过: " + dir.absolutePath)
+            null
+        }
+    }
+
     private fun roots(): List<File> {
         val list = ArrayList<File>()
         val ext = Environment.getExternalStorageDirectory()
@@ -112,6 +134,7 @@ object LocalScanner {
      */
     suspend fun scan(
         onCount: (Int) -> Unit = {},
+        onDirs: (Int) -> Unit = {},
         onPartial: (List<Found>) -> Unit = {}
     ): List<Found> = withContext(Dispatchers.IO) {
         val out = ArrayList<Found>()
@@ -122,6 +145,7 @@ object LocalScanner {
 
         var lastEmitAt = 0L
         var lastEmitSize = 0
+        var dirs = 0
 
         fun snapshot(): List<Found> =
             ArrayList(out).also { it.sortWith(compareByDescending<Found> { f -> f.modified }.thenBy { f -> f.name }) }
@@ -139,7 +163,17 @@ object LocalScanner {
             val (dir, depth) = queue.removeFirst()
             val dirKey = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
             if (!visitedDirs.add(dirKey)) continue
-            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            // v1.0.29：listFiles() 在某些挂载点 / 目录上会长时间阻塞（不是抛异常，是干等），
+            // 以前一个目录卡住整条扫描队列就永远停在那儿，界面只剩「正在扫描…」。
+            // 现在放到独立线程里取，2 秒拿不到就当这个目录读不了，跳过继续。
+            val dirStartedAt = System.currentTimeMillis()
+            val children = listFilesTimed(dir) ?: continue
+            val dirCost = System.currentTimeMillis() - dirStartedAt
+            dirs++
+            onDirs(dirs)
+            if (dirCost > 800L) {
+                Log.w(TAG, "目录读取耗时 ${dirCost}ms: " + dir.absolutePath)
+            }
             val inAndroid = dir.name.equals("Android", ignoreCase = true)
             for (child in children) {
                 if (out.size >= MAX_FILES) break
@@ -157,7 +191,8 @@ object LocalScanner {
                 if (!seenFiles.add(path)) continue
                 out.add(Found(path, child.name, child.length(), child.lastModified(), kind))
             }
-            emit(false)
+            // 第一个目录扫完先强制回吐一次：哪怕 0 个文件，界面也能立刻知道扫描真的在跑
+            emit(dirs <= 1)
         }
         // 新的在前：刚收到的图纸基本就是用户要找的那张
         val result = snapshot()
