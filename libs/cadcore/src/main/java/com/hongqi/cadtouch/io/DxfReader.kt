@@ -55,12 +55,54 @@ class DxfReader {
      * 解析出 0 个实体）。现在遇到非数字行只前进一行，靠"码必须是数字"这个强约束自动重同步。
      */
     private class Cursor(private val reader: BufferedReader) {
+        /** 已读未消费的一行（peek 用） */
+        private var pending: String? = null
+
+        private fun take(): String? {
+            val p = pending
+            if (p != null) {
+                pending = null
+                return p
+            }
+            return reader.readLine()
+        }
+
+        private fun peek(): String? {
+            val p = pending
+            if (p != null) return p
+            val line = reader.readLine() ?: return null
+            pending = line
+            return line
+        }
+
+        /** 合法的 DXF 组码：0..1071 之间的整数 */
+        private fun isGroupCode(line: String): Boolean {
+            val t = line.trim()
+            if (t.isEmpty()) return false
+            val v = t.toIntOrNull() ?: return false
+            return v in 0..1071
+        }
+
         fun next(): G? {
             while (true) {
-                val codeText = reader.readLine() ?: return null
-                val code = codeText.trim().toIntOrNull() ?: continue
-                val value = reader.readLine() ?: return null
-                return G(code, value.trim())
+                val codeText = take() ?: return null
+                if (!isGroupCode(codeText)) continue
+                val code = codeText.trim().toInt()
+                var value = (take() ?: return null).trim()
+                // v1.0.18：超长字符串的续行。
+                // LibreDWG 写 DXF 时把 >250 字节的值切段，第二段起【不写 "  3" 续行组码】，
+                // 直接当裸行输出。照"一行码一行值"读下去，从这一行起整份文件的码值配对
+                // 就错开一行：码变成值、值变成码，后面几百万行全废——20MB 那张施工图从
+                // 第 838 万行开始错位，表现是"图纸大面积空白 + 长斜线"。
+                // 这里把"不是合法组码"的行并回上一个值，配对当场纠正。
+                var merged = 0
+                while (merged < 64) {
+                    val p = peek() ?: break
+                    if (isGroupCode(p)) break
+                    value += (take() ?: break).trim()
+                    merged++
+                }
+                return G(code, value)
             }
         }
     }

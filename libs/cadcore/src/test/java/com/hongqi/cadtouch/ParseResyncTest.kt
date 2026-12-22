@@ -56,6 +56,72 @@ class ParseResyncTest {
         assertEquals(102.5, lines[0].end.y, 1e-6)
     }
 
+    /**
+     * v1.0.18 的现场：LibreDWG 把超长 MTEXT（组码 1）按 250 字节切段，第二段不带 "  3"
+     * 续行组码，直接裸行写出。老实现从这里开始整体错位一行，后面的块定义、模型空间实体
+     * 全部读废（20MB 那张图错位 400 万行）。这里要求：续行并回原值，后面的实体照常解析。
+     */
+    @Test
+    fun resumeAfterSplitLongString() {
+        val dxf = """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            MTEXT
+            8
+            0
+            10
+            0
+            20
+            0
+            40
+            2.5
+            1
+            注：建议进行加装过压欠压保护器；建议不超过11
+            5个设备，留有余量；非智控区域照明回路要与PLC分开;
+            7
+            微软雅黑
+            0
+            LINE
+            8
+            0
+            10
+            10.0
+            20
+            20.0
+            11
+            30.0
+            21
+            40.0
+            0
+            ENDSEC
+            0
+            EOF
+        """.trimIndent()
+
+        val doc = DxfReader().readText(dxf)
+
+        val lines = doc.entities.filterIsInstance<LineEntity>()
+        assertEquals(1, lines.size)
+        assertEquals(10.0, lines[0].start.x, 1e-6)
+        assertEquals(20.0, lines[0].start.y, 1e-6)
+        assertEquals(30.0, lines[0].end.x, 1e-6)
+        assertEquals(40.0, lines[0].end.y, 1e-6)
+
+        val texts = doc.entities.filterIsInstance<TextEntity>()
+        assertEquals(1, texts.size)
+        assertTrue(
+            "断行续段要并回原文本，实际=${texts[0].text}",
+            texts[0].text.contains("5个设备")
+        )
+        assertTrue(
+            "断行不能把后半段当组码吃掉，实际=${texts[0].text}",
+            texts[0].text.contains("非智控区域")
+        )
+    }
+
     /** 缓存二进制：写出去再读回来，图层、坐标、中文文本都要一模一样 */
     @Test
     fun binaryRoundTrip() {
