@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- v1.0.23：菜单行底色翻白后，ripple 必须从白 12% 换成深色，否则按下没有任何反馈 -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="#1FFFFFFF">
+    android:color="#140A0E12">
     <item>
         <shape android:shape="rectangle">
             <corners android:radius="12dp" />

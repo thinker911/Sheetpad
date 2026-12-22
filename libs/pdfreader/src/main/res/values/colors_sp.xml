@@ -40,6 +40,11 @@
     -->
     <color name="sp_glass">#C7FFFFFF</color>
     <color name="sp_glass_edge">#851FA8E4</color>
+    <!--
+        v1.0.23：分两档玻璃。白 95% 只给 ⋮ 菜单与搜索/批注二级面板（内容多、要读字），
+        退出弹窗与页码胶囊继续用上面的 78%（浮在画面上的轻量提示，保持通透）。
+    -->
+    <color name="sp_glass_panel">#F2FFFFFF</color>
     <!-- 白底上白 12% 的描边看不见，分格细边翻成黑 12% -->
     <color name="sp_glass_line">#1E0A0E12</color>
     <color name="sp_text_on_glass">#0D1318</color>

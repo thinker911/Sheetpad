@@ -237,8 +237,9 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                                 onToggleFavorite = { vm.toggleFavorite(file) }
                             )
                         }
-                        // v1.0.19：底部 chrome 约 90dp 高（导入卡/消息胶囊 + 28dp 边距），尾部留白要越过它
-                        item { Spacer(Modifier.height(96.dp)) }
+                        // v1.0.23：不再留 96dp 纯色尾巴（滚到底时那就是「底部那条颜色」）。
+                        // 最后一行直接贴到屏幕底，底部浮层用 85% 玻璃半透明压住内容。
+                        item { Spacer(Modifier.height(8.dp)) }
                     }
                 }
 
@@ -394,7 +395,8 @@ private fun TopBar(
                 onClick = onSelectAll,
                 modifier = Modifier.align(Alignment.CenterStart),
                 background = if (allSelected) Palette.accent else Palette.card,
-                borderColor = if (allSelected) null else Palette.line
+                // v1.0.23：未全选也走主题色描边（55% 天青），深底上不再是看不见的白 7%
+                borderColor = if (allSelected) null else Palette.accentLine
             ) {
                 Icon(
                     painter = painterResource(if (allSelected) R.drawable.ic_check_none else R.drawable.ic_check_all),

@@ -4,7 +4,7 @@
     以前是 #0F1618 实底，同一屏里浮钮是玻璃、面板是黑板，像两套东西。
 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/sp_glass" />
+    <solid android:color="@color/sp_glass_panel" />
     <stroke android:width="1dp" android:color="@color/sp_glass_edge" />
     <corners android:radius="12dp" />
 </shape>

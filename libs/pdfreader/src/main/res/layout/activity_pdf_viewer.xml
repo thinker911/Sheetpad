@@ -77,22 +77,32 @@
                   android:gravity="center_vertical"
                   android:orientation="horizontal">
 
+                  <!--
+                      v1.0.23：撤销 / 保存改成与返回、⋯ 同款的浮钮（43dp、白 78% + 天青 55% 描边、墨色图标）。
+                      以前是裸线稿直接压在画面上，浅色纸面上几乎看不见，跟两侧圆钮也不像一套。
+                  -->
                   <ImageView
                       android:id="@+id/iv_undo"
-                      android:layout_width="44dp"
-                      android:layout_height="match_parent"
+                      android:layout_width="43dp"
+                      android:layout_height="43dp"
+                      android:layout_gravity="center_vertical"
+                      android:layout_marginEnd="8dp"
+                      android:background="@drawable/bg_sp_tool_btn"
                       android:contentDescription="撤销"
-                      android:padding="10dp"
-                      android:src="@android:drawable/ic_menu_revert"
+                      android:padding="11dp"
+                      android:src="@drawable/ic_sp_undo_hook"
                       android:visibility="gone" />
 
                   <ImageView
                       android:id="@+id/iv_save"
-                      android:layout_width="44dp"
-                      android:layout_height="match_parent"
+                      android:layout_width="43dp"
+                      android:layout_height="43dp"
+                      android:layout_gravity="center_vertical"
+                      android:layout_marginEnd="8dp"
+                      android:background="@drawable/bg_sp_tool_btn"
                       android:contentDescription="保存批注"
-                      android:padding="10dp"
-                      android:src="@android:drawable/ic_menu_save"
+                      android:padding="11dp"
+                      android:src="@drawable/ic_sp_save_disk"
                       android:visibility="gone" />
 
                   <!-- 右上「更多」浮钮：搜索模式 / 批注模式 / 打印 / 分享 -->

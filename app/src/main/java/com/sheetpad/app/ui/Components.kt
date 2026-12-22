@@ -186,12 +186,39 @@ fun FileRow(
         }
         Spacer(Modifier.width(8.dp))
         if (multi) {
-            Icon(
-                painter = painterResource(if (selected) R.drawable.ic_check_circle else R.drawable.ic_ring),
-                contentDescription = if (selected) "已选中" else "未选中",
-                tint = if (selected) Palette.accent else Color(0xFF5C6A72),
-                modifier = Modifier.size(23.dp)
-            )
+            // v1.0.23：以前是 Icon(ic_check_circle, tint = Palette.accent)。那张矢量是「白实心圆 + 深墨勾」
+            // 的双色图，Icon 的 tint 会把整张图（包括勾）统一染成天青，圆和勾变成同一色 ——
+            // 真机上看到的就是「实心蓝圆里没有勾」。这里改成和本地文件页同一段自绘：
+            // 天青实心圆 + 白勾，未选中仍是半透明细环。
+            Canvas(Modifier.size(24.dp)) {
+                val w = size.width
+                val h = size.height
+                val r = size.minDimension / 2f
+                if (selected) {
+                    drawCircle(color = Palette.accent, radius = r)
+                    val sw = r * 0.17f
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(w * 0.30f, h * 0.52f),
+                        end = Offset(w * 0.44f, h * 0.66f),
+                        strokeWidth = sw,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(w * 0.44f, h * 0.66f),
+                        end = Offset(w * 0.71f, h * 0.36f),
+                        strokeWidth = sw,
+                        cap = StrokeCap.Round
+                    )
+                } else {
+                    drawCircle(
+                        color = Color(0x4DFFFFFF),
+                        radius = r - 1.2.dp.toPx(),
+                        style = Stroke(width = 1.4.dp.toPx())
+                    )
+                }
+            }
         } else {
             CircleButton(
                 onClick = onToggleFavorite,

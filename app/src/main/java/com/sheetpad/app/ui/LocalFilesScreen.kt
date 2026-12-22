@@ -185,7 +185,8 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                     onClick = onDismiss,
                     size = 40.dp,
                     background = Palette.card,
-                    borderColor = Palette.line
+                    // v1.0.23：描边从白 7% 提到 55% 天青，和其他浮钮同一套
+                    borderColor = Palette.accentLine
                 ) {
                     androidx.compose.foundation.Image(
                         painter = androidx.compose.ui.res.painterResource(R.drawable.ic_back),
@@ -214,18 +215,13 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                 }
             }
 
-            Text(
-                "自动扫描本机的 CAD / PDF / 压缩包",
-                fontSize = 12.sp,
-                color = Palette.sub,
-                modifier = Modifier.padding(start = 20.dp, top = 6.dp, bottom = 12.dp)
-            )
-
             // 分段：CAD / PDF / ZIP
+            // v1.0.23：上面那行「自动扫描本机的 CAD / PDF / 压缩包」删掉了，
+            // 这里补 10dp 上边距顶住呼吸感，不让分段直接贴住标题栏。
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 tabs.forEachIndexed { index, kind ->
@@ -313,8 +309,9 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                     .height(52.dp)
                     .clip(RoundedCornerShape(26.dp))
                     .background(if (count > 0) Palette.accent else Palette.card)
+                    // v1.0.23：未激活也给天青描边，和顶部两颗钮同一套
                     .border(
-                        BorderStroke(1.dp, if (count > 0) Palette.accent else Palette.line),
+                        BorderStroke(1.dp, Palette.accentLine),
                         RoundedCornerShape(26.dp)
                     )
                     .clickable(enabled = count > 0) {
@@ -332,7 +329,8 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
                     if (count > 0) "导入选中（$count）" else "导入选中",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (count > 0) Color(0xFF04222E) else Palette.sub
+                    // v1.0.23：未激活时文字走主题天青，不再是灰色
+                    color = if (count > 0) Color(0xFF04222E) else Palette.accent
                 )
             }
         }
@@ -375,8 +373,9 @@ private fun SelectAllButton(all: Boolean, onClick: () -> Unit) {
             .size(40.dp)
             .clip(CircleShape)
             .background(if (all) Palette.accent else Palette.card)
+            // v1.0.23：未全选也走主题色描边，不再用看不见的白 7%
             .border(
-                BorderStroke(1.dp, if (all) Palette.accentLine else Palette.line),
+                BorderStroke(1.dp, Palette.accentLine),
                 CircleShape
             )
             .clickable(onClick = onClick),
@@ -397,7 +396,8 @@ private fun SelectAllButton(all: Boolean, onClick: () -> Unit) {
             }
             drawPath(
                 path = path,
-                color = if (all) Color(0xFF062A25) else Color(0x80FFFFFF),
+                // v1.0.23：未全选时符号也走主题色（原来是白 50%，深底上发灰）
+                color = if (all) Color(0xFF062A25) else Palette.accent,
                 style = Stroke(
                     width = 2.2f * k,
                     cap = StrokeCap.Round,

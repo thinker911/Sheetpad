@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.0.23：撤销 = 折角弯钩 ↩（横—下折—横，箭头指左上），不再是系统 ic_menu_revert -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path
+        android:pathData="M18.4,7.6 H10.2 V15.8 H18.4"
+        android:strokeColor="#FF0D1318" android:strokeWidth="2.1"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M10.2,3.1 L5.6,7.6 L10.2,12.1 Z"
+        android:fillColor="#FF0D1318" />
+</vector>

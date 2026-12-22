@@ -3010,6 +3010,8 @@ public class PdfViewerActivity extends AppCompatActivity {
             LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(20), dp(20));
             icon.setLayoutParams(iconLp);
             icon.setImageResource(icons[k]);
+            // v1.0.23：菜单底翻成白 95%，图标必须跟着翻深墨色，白图标压白底等于没有
+            icon.setColorFilter(getColor(R.color.sp_text_on_glass));
             row.addView(icon);
 
             TextView label = new TextView(this);
@@ -3019,7 +3021,8 @@ public class PdfViewerActivity extends AppCompatActivity {
             label.setLayoutParams(lp);
             label.setText(labels[k]);
             label.setTextSize(14f);
-            label.setTextColor(0xFFDDE7EC);
+            // v1.0.23：白 95% 底上写墨色；以前的 #DDE7EC 只在深色黑板上成立
+            label.setTextColor(getColor(R.color.sp_text_on_glass));
             row.addView(label);
 
             row.setOnClickListener(v -> {
@@ -3039,9 +3042,9 @@ public class PdfViewerActivity extends AppCompatActivity {
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
         }
 
-        // 宽度：屏宽 − 48dp，上限 188dp。v1.0.17 之前是 240dp，
-        // 三行短标签撑出大片空白，看着比它承载的内容重，收窄到 188dp 后两侧留白才正常。
-        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(188));
+        // 宽度：屏宽 − 48dp，上限 168dp。240dp（v1.0.16 及以前）→ 188dp（v1.0.17）→ 168dp（v1.0.23），
+        // 三行短标签之外不再留余量，浮在纸面上更像一枚小菜单。
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(168));
         android.widget.PopupWindow popup = new android.widget.PopupWindow(
                 panel, width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
