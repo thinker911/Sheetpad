@@ -365,7 +365,7 @@ class CadDocument(
     var layoutMask: BooleanArray? = null
         private set
 
-    /** 切换布局：null / 模型空间 -> 排除图纸空间；具名布局 -> 只留它的实体 */
+    /** 切换布局：null / 模型空间 -> 画全部；具名布局 -> 只留它的实体 */
     fun applyLayout(name: String?) {
         if (layouts.isEmpty()) {
             layoutMask = null
@@ -373,24 +373,16 @@ class CadDocument(
         }
         val target = layouts.firstOrNull { it.name == name } ?: layouts.first()
         val n = entities.size
-        val mask = BooleanArray(n) { true }
-        val paper = ArrayList<IntArray>()
-        for (layout in layouts) {
-            if (layout.isModel) continue
-            layout.entityIndices?.let { paper.add(it) }
-        }
         if (target.isModel) {
-            val own = target.entityIndices
-            if (own != null) {
-                java.util.Arrays.fill(mask, false)
-                for (i in own) if (i in 0 until n) mask[i] = true
-            } else {
-                for (set in paper) for (i in set) if (i in 0 until n) mask[i] = false
-            }
-        } else {
-            java.util.Arrays.fill(mask, false)
-            target.entityIndices?.forEach { i -> if (i in 0 until n) mask[i] = true }
+            // v1.0.32：模型空间不再只画"67≠1"的那部分。
+            // 天正/浩辰导出的图纸常把整页纸面内容写成纸面图元（这份 20MB 的图里 5565 个图元
+            // 带 67=1，模型空间只剩 478 个远在 x≈650 万的垃圾副本），按模型空间过滤就等于
+            // 把整张图屏蔽掉——用户看到"图纸显示不全"。模型空间现在画全部，只有具名布局才筛。
+            layoutMask = null
+            return
         }
+        val mask = BooleanArray(n) { false }
+        target.entityIndices?.forEach { i -> if (i in 0 until n) mask[i] = true }
         layoutMask = mask
     }
 

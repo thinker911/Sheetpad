@@ -749,8 +749,11 @@ class DxfReader {
                 val text = cleanMText(sb.toString())
                 // 组码 41 是参考矩形宽度：有它就按宽度折行，没有就只认 \P
                 val boxW = d(41, 0.0).let { if (it > 0 && it.isFinite()) it else 0.0 }
-                // 43 = 行距系数（1.0 单倍），源图压到 0.7~1.0 的密排说明很常见
-                val lineSp = d(43, 1.0).let { if (it.isFinite() && it > 0) it.coerceIn(0.5, 4.0) else 1.0 }
+                // 43 = 行距系数（1.0 单倍）。v1.0.31 直接信这个值翻车了：LibreDWG 写出来的
+                // 43 常是几十上百（这份图里 255.3 / 188.2 / 37.4 都有），乘上去行距炸到 4 倍。
+                // 现在只认 0.7~2.2 这个合理区间，超出就当没写。
+                val rawSp = d(43, 1.0)
+                val lineSp = if (rawSp.isFinite() && rawSp in 0.7..2.2) rawSp else 1.0
                 if (text.isBlank()) emptyList()
                 else listOf(
                     TextEntity(

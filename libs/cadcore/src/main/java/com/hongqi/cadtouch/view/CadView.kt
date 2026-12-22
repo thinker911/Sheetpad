@@ -647,7 +647,7 @@ class CadView @JvmOverloads constructor(
         val widthFactor: Float,
         /** MTEXT 折行宽度（屏幕像素），0 = 不折行 */
         val boxWidthPx: Float,
-        /** MTEXT 行距系数（组码 43，1.0 = 单倍） */
+        /** MTEXT 行距系数（组码 43，1.0 = 单倍；读进来时已做合理性过滤） */
         val lineSpacing: Float
     )
 
@@ -812,7 +812,7 @@ class CadView @JvmOverloads constructor(
                                 }).toFloat().coerceIn(0.05f, 10f),
                                 // MTEXT 参考矩形宽度换算成屏幕像素：有宽度就按它折行
                                 (e.boxWidth * abs(toWorld.scaleX) * scale).toFloat(),
-                                e.lineSpacing.toFloat().coerceIn(0.5f, 4f)
+                                e.lineSpacing.toFloat().coerceIn(0.7f, 2.2f)
                             )
                         )
                     }
@@ -940,8 +940,8 @@ class CadView @JvmOverloads constructor(
                 val limit = t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f)
                 rawLines.flatMap { wrapToWidth(it, limit) }
             } else rawLines
-            // 行距 = 1.55×字高 × MTEXT 行距系数（v1.0.31：不再一律 1.55）
-            val lineStep = t.sizePx * 1.55f * t.lineSpacing
+            // 行距 = 1.38×字高 × MTEXT 行距系数（v1.0.32：1.55 偏松，对照图纸收到 1.38）
+            val lineStep = t.sizePx * 1.38f * t.lineSpacing
             val rotated = abs(t.rotDeg) >= 0.05f
             if (rotated) {
                 canvas.save()

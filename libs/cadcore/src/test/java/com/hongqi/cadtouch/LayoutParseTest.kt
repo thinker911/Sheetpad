@@ -84,10 +84,10 @@ class LayoutParseTest {
         assertTrue(doc.layouts[0].isModel)
         assertEquals("LayoutA", doc.layouts[1].name)
 
-        // 模型空间只剩那条非图纸空间实体的线
+        // v1.0.32：模型空间画全部（纸面图元也画），否则整张图纸面化的图会显示成空白
         doc.applyLayout(null)
         assertTrue(doc.isAllowed(0))
-        assertFalse(doc.isAllowed(1))
+        assertTrue(doc.isAllowed(1))
 
         // 切到 LayoutA 只剩图框那条
         doc.applyLayout("LayoutA")
@@ -199,7 +199,7 @@ class LayoutParseTest {
         assertEquals(1, doc.layouts[1].entityCount)
         doc.applyLayout(null)
         assertTrue(doc.isAllowed(0))
-        assertFalse(doc.isAllowed(1))
+        assertTrue(doc.isAllowed(1))
         doc.applyLayout("LayoutA")
         assertFalse(doc.isAllowed(0))
         assertTrue(doc.isAllowed(1))
