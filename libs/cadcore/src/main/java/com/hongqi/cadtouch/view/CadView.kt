@@ -955,26 +955,38 @@ class CadView @JvmOverloads constructor(
                 val limit = t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f)
                 rawLines.flatMap { wrapToWidth(it, limit) }
             } else rawLines
+            // v1.0.34：字特别大时不要直接设超大 textSize。
+            // Skia 对字形栅格化有尺寸上限，超了整段文字就是"画不出来"（用户反馈"再放大就没了"）。
+            // 做法：字号最多按 220px 栅格化，再用 canvas.scale 放大到实际大小——屏幕效果一致，字形永远小。
+            val k = (t.sizePx / 220f).coerceAtLeast(1f)
+            val bx = cx / k
+            val by = cy / k
+            textPaint.textSize = t.sizePx / k
             // 行距 = 1.38×字高 × MTEXT 行距系数（v1.0.32：1.55 偏松，对照图纸收到 1.38）
             val lineStep = t.sizePx * 1.38f * t.lineSpacing
             val rotated = abs(t.rotDeg) >= 0.05f
+            if (k > 1f) {
+                canvas.save()
+                canvas.scale(k, k)
+            }
             if (rotated) {
                 canvas.save()
-                canvas.rotate(-t.rotDeg, cx, cy)
+                canvas.rotate(-t.rotDeg, bx, by)
             }
             for ((i, line) in lines.withIndex()) {
                 if (line.isEmpty()) continue
-                val ly = cy + i * lineStep
+                val ly = by + i * lineStep / k
                 if (abs(t.widthFactor - 1f) > 0.01f) {
                     canvas.save()
-                    canvas.scale(t.widthFactor, 1f, cx, ly)
-                    canvas.drawText(line, cx, ly, textPaint)
+                    canvas.scale(t.widthFactor, 1f, bx, ly)
+                    canvas.drawText(line, bx, ly, textPaint)
                     canvas.restore()
                 } else {
-                    canvas.drawText(line, cx, ly, textPaint)
+                    canvas.drawText(line, bx, ly, textPaint)
                 }
             }
             if (rotated) canvas.restore()
+            if (k > 1f) canvas.restore()
             if (clip != null) canvas.restore()
         }
     }

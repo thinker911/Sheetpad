@@ -159,12 +159,17 @@ class CadFileIo {
                     }
                 )
             }
+            // LibreDWG 写长文字时按 250 字节切块（组码 3），切点会落在汉字中间：
+            // 一个汉字变成「半个字节序列 + \r\n  3\r\n + 剩下的字节」，解码出来就是两个 U+FFFD，
+            // 手机上显示成一串 ◆?（用户反馈"符号不对"）。这里先做一遍字节级缝合。
+            val repaired = repairSplitUtf8(dxfFile) ?: dxfFile
             val reader = DxfReader().also { it.onProgress = onProgress }
-            val doc = reader.readFile(dxfFile)
+            val doc = reader.readFile(repaired)
             doc.sourceFormat = "DWG"
             doc.sourceName = displayName
             val dxfKb = dxfFile.length() / 1024
             dxfFile.delete()
+            if (repaired !== dxfFile) repaired.delete()
             // 转出来了却一个图形都没有 = 打开必然一片空白，与其让用户对着白屏发呆，不如说清楚
             if (doc.entities.isEmpty()) {
                 throw IOException(
@@ -300,5 +305,136 @@ class CadFileIo {
     private companion object {
         /** 扩展名先看一遍；真正的判定还是靠 ArchiveBook.detect 读文件头 */
         val ARCHIVE_EXT = setOf("zip", "rar", "7z")
+    }
+    /**
+     * 把被 LibreDWG 切块切断的 UTF-8 汉字缝回去。
+     *
+     * DXF 的 MTEXT 长文本按 250 字节一段用组码 3 存放，切点不看字符边界：
+     * "在设备上" 可能被切成 "在" + 半个"设" + 组码标记 + 剩下的半个"设" + "备上"。
+     * 解码后两个半截都是 U+FFFD，画出来就是一串 ◆?。
+     *
+     * 判定：标记前的字节构成一个"没写完的 UTF-8 序列"（前导字节位数比后面跟的续字节多），
+     * 标记后的第一个字节是续字节（0x80~0xBF）—— 这就是被切开的那一个字符。
+     * 此时把整段组码标记删掉，两半在字节层面自然接回一个完整汉字。
+     *
+     * 只做一遍顺序扫描，1MB 缓冲；没找到任何切点就返回 null，调用方直接用原文件。
+     */
+    private fun repairSplitUtf8(src: File): File? {
+        val out = File.createTempFile("fixed_", ".dxf")
+        val m3 = "\r\n  3\r\n".toByteArray(Charsets.UTF_8)
+        val m1 = "\r\n  1\r\n".toByteArray(Charsets.UTF_8)
+        var changed = false
+        try {
+            java.io.BufferedInputStream(java.io.FileInputStream(src), 1 shl 20).use { input ->
+                java.io.BufferedOutputStream(java.io.FileOutputStream(out), 1 shl 20).use { outs ->
+                    val CHUNK = 1 shl 20
+                    val TAIL = 48
+                    val buf = ByteArray(CHUNK)
+                    var pending = ByteArray(0)
+                    while (true) {
+                        val n = input.read(buf)
+                        val data = if (n <= 0) pending else pending + buf.copyOf(n)
+                        val proc = if (n <= 0) data.size else maxOf(0, data.size - TAIL)
+                        var i = 0
+                        var emitFrom = 0
+                        while (i < proc) {
+                            val ml = when {
+                                markerAt(data, i, m3) -> m3.size
+                                markerAt(data, i, m1) -> m1.size
+                                else -> 0
+                            }
+                            if (ml > 0 && splitHere(data, i, ml)) {
+                                outs.write(data, emitFrom, i - emitFrom)
+                                i += ml
+                                emitFrom = i
+                                changed = true
+                                continue
+                            }
+                            // 第二种脏数据：DWG 里的单字节 Latin-1 字符（"53×33mm" 的 ×=0xD7）
+                            // 原样混进了 UTF-8，解码成 U+FFFD 后显示成 ◆?。这里按 Latin-1 补成真正的字符。
+                            if (ml == 0) {
+                                val need = utf8Len(data, i)
+                                if (need > 0) {
+                                    i += need
+                                } else {
+                                    val b = data[i].toInt() and 0xFF
+                                    if (b >= 0x80) {
+                                        outs.write(data, emitFrom, i - emitFrom)
+                                        outs.write(String(byteArrayOf(data[i]), Charsets.ISO_8859_1).toByteArray(Charsets.UTF_8))
+                                        i++
+                                        emitFrom = i
+                                        changed = true
+                                    } else {
+                                        i++
+                                    }
+                                }
+                            } else {
+                                i++
+                            }
+                        }
+                        if (proc > emitFrom) outs.write(data, emitFrom, proc - emitFrom)
+                        pending = if (n <= 0) ByteArray(0) else data.copyOfRange(proc, data.size)
+                        if (n <= 0) break
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { out.delete() }
+            return null
+        }
+        if (!changed) {
+            runCatching { out.delete() }
+            return null
+        }
+        return out
+    }
+
+    /** 返回从 at 开始的一个合法 UTF-8 序列的字节数；不合法返回 0 */
+    private fun utf8Len(data: ByteArray, at: Int): Int {
+        val b = data[at].toInt() and 0xFF
+        if (b < 0x80) return 1
+        val need = when {
+            b in 0xC2..0xDF -> 2
+            b in 0xE0..0xEF -> 3
+            b in 0xF0..0xF4 -> 4
+            else -> return 0
+        }
+        if (at + need > data.size) return 0
+        for (k in 1 until need) {
+            val c = data[at + k].toInt() and 0xFF
+            if (c < 0x80 || c > 0xBF) return 0
+        }
+        return need
+    }
+
+    private fun markerAt(data: ByteArray, at: Int, m: ByteArray): Boolean {
+        if (at + m.size > data.size) return false
+        for (k in m.indices) if (data[at + k] != m[k]) return false
+        return true
+    }
+
+    /** 标记处是不是正好切开了一个 UTF-8 字符 */
+    private fun splitHere(data: ByteArray, at: Int, markerLen: Int): Boolean {
+        val after = at + markerLen
+        if (after >= data.size) return false
+        val next = data[after].toInt() and 0xFF
+        if (next < 0x80 || next > 0xBF) return false
+        if (at == 0) return false
+        var c = 0
+        var j = at - 1
+        while (j >= 0 && c < 3) {
+            val b = data[j].toInt() and 0xFF
+            if (b in 0x80..0xBF) { c++; j-- } else break
+        }
+        if (j < 0) return false
+        val lead = data[j].toInt() and 0xFF
+        val need = when {
+            lead in 0xC2..0xDF -> 2
+            lead in 0xE0..0xEF -> 3
+            lead in 0xF0..0xF4 -> 4
+            else -> 0
+        }
+        if (need == 0) return false
+        return c + 1 < need
     }
 }
