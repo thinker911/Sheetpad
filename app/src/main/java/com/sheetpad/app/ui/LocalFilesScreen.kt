@@ -48,9 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -420,10 +418,11 @@ private fun PermissionHint(modifier: Modifier = Modifier, onOpenSettings: () -> 
 }
 
 /**
- * 全选（两态）：跟首页左上角同一枚图标——圆底里一笔勾 + 右下短横。
+ * 全选（两态）：直接用首页左上角那两枚矢量，图形一笔不改。
  *
- * 未全选：半透明白圆底 + 45% 白符号；全部勾满：天青实心圆 + 墨蓝符号。
- * 几何直接抄 `ic_check_none.xml`（24 视口），保证和首页是同一个图形。
+ * v1.0.30：原来是 Canvas 手绘（勾 + 短横），笔画和留白跟首页对不上；改成和首页一样
+ * `Icon(painterResource(...), 21.dp)`——未全选 `ic_check_all`（双勾）、全选后 `ic_check_none`。
+ * 圆底与描边沿用：未全选 Palette.card + accentLine，全选后 Palette.accent 实心。
  */
 @Composable
 private fun SelectAllButton(all: Boolean, onClick: () -> Unit) {
@@ -440,30 +439,14 @@ private fun SelectAllButton(all: Boolean, onClick: () -> Unit) {
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(Modifier.size(40.dp)) {
-            // v1.0.19：底色与描边交给 Modifier，与左上返回钮完全同材质；
-            // 全选后圆底换天青实心、符号换墨蓝，两态仍然一眼可辨。
-            val k = (size.minDimension * 0.56f) / 24f
-            val dx = (size.width - 24f * k) / 2f
-            val dy = (size.height - 24f * k) / 2f
-            val path = Path().apply {
-                moveTo(dx + 3f * k, dy + 12.4f * k)
-                lineTo(dx + 6.6f * k, dy + 16f * k)
-                lineTo(dx + 13.8f * k, dy + 7.6f * k)
-                moveTo(dx + 12.6f * k, dy + 17f * k)
-                lineTo(dx + 21f * k, dy + 17f * k)
-            }
-            drawPath(
-                path = path,
-                // v1.0.23：未全选时符号也走主题色（原来是白 50%，深底上发灰）
-                color = if (all) Color(0xFF062A25) else Palette.accent,
-                style = Stroke(
-                    width = 2.2f * k,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
-                )
-            )
-        }
+        androidx.compose.material3.Icon(
+            painter = androidx.compose.ui.res.painterResource(
+                if (all) R.drawable.ic_check_none else R.drawable.ic_check_all
+            ),
+            contentDescription = if (all) "取消全选" else "全选",
+            tint = if (all) Color(0xFF062A25) else Palette.accent,
+            modifier = Modifier.size(21.dp)
+        )
     }
 }
 
