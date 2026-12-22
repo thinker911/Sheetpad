@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -248,6 +249,20 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                         modifier = Modifier.align(Alignment.Center).size(28.dp)
                     )
                 }
+
+                // v1.0.21：底部渐隐 —— 列表滑到手势条时内容淡出，而不是被硬切一刀。
+                // 不带点击/手势修饰符，不吃触摸事件，列表照常可滑可点。
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Palette.bg)
+                            )
+                        )
+                )
             }
 
             Spacer(Modifier.height(8.dp))

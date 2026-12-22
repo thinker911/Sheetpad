@@ -154,7 +154,16 @@ fun LocalFilesScreen(onDismiss: () -> Unit, onImport: (List<Uri>) -> Unit) {
         controller.isAppearanceLightNavigationBars = false
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // v1.0.21：DialogProperties 的 decorFitsSystemWindows 默认是 true —— 光在外面手动调
+    // WindowCompat.setDecorFitsSystemWindows 顶不住，窗口仍然只铺到系统栏之间，于是
+    // 顶部留一条 #07090A、底部直接把下层首页露出来。这里把开关交给 Compose 自己设。
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
         Column(
             Modifier
                 .fillMaxSize()
