@@ -122,9 +122,16 @@ class CadFileIo {
             } catch (t: Throwable) {
                 File(file.parentFile ?: file, "converted_${System.currentTimeMillis()}.dxf")
             }
+            onProgress?.invoke(0)
             val code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
-            if (code != 0 || !dxfFile.exists() || dxfFile.length() == 0L) {
-                throw IOException("DWG 解析失败（错误码 $code），可能是加密图纸或不受支持的版本。")
+            // LibreDWG 的写出返回值是"错误位掩码"：1444 这类非致命位（个别对象不认识、
+            // 个别段缺失）文本照样写出来了。老实现只要非 0 就抛错，等于把一份能用的 DXF 判死，
+            // 38MB 天正图就是这么被挡在门外的。改成"文件有内容就继续解析"。
+            if (!dxfFile.exists() || dxfFile.length() == 0L) {
+                throw IOException(
+                    "DWG 解析失败（错误码 $code），可能是加密图纸或不受支持的版本。\n" +
+                        "临时办法：在电脑上另存为 DXF 后再打开，其它功能不受影响。"
+                )
             }
             val reader = DxfReader().also { it.onProgress = onProgress }
             val doc = reader.readFile(dxfFile)
@@ -135,7 +142,7 @@ class CadFileIo {
             // 转出来了却一个图形都没有 = 打开必然一片空白，与其让用户对着白屏发呆，不如说清楚
             if (doc.entities.isEmpty()) {
                 throw IOException(
-                    "「$displayName」转成 DXF 了（${dxfKb} KB），但里面一个图形都没解析出来。\n" +
+                    "「$displayName」转成 DXF 了（${dxfKb} KB，转换码 $code），但一个图形都没解析出来。\n" +
                         "常见原因：图纸加了密码、只有外部参照（XREF）、或版本格式太特殊。\n" +
                         "建议在电脑上另存为 DXF 后再打开，其它功能不受影响。"
                 )

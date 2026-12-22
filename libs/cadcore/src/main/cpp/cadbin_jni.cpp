@@ -19,11 +19,13 @@
 #include <jni.h>
 #include <android/log.h>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #else
 // 宿主机自测（scripts/test-cadbin.sh）：同一份代码不开 JNI，直接跑 convert()
 #include <cstdio>
 #define LOGI(...) (printf(__VA_ARGS__), printf("\n"))
+#define LOGW(...) (fprintf(stderr, __VA_ARGS__), fprintf(stderr, "\n"))
 #define LOGE(...) (fprintf(stderr, __VA_ARGS__), fprintf(stderr, "\n"))
 #endif
 
@@ -675,7 +677,14 @@ int toDxf(const char *dwgPath, const char *dxfPath) {
     int werr = dwg_write_dxf(&dat, &dwg);
     fclose(dat.fh);
     dwg_free(&dwg);
-    return werr;
+    // werr 是位掩码：INVALIDTYPE/SECTIONNOTFOUND/NOTYETSUPPORTED 这些非致命位
+    // （实测天正大图返回 1444）文本其实已经写出来了，不能当失败抛给上层。
+    if (werr >= DWG_ERR_CRITICAL) {
+        LOGW("dwg_write_dxf critical: %d", werr);
+        return werr;
+    }
+    if (werr) LOGW("dwg_write_dxf non-critical: %d (继续使用)", werr);
+    return 0;
 }
 
 #ifdef __ANDROID__

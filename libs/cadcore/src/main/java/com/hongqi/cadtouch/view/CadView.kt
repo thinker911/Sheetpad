@@ -233,8 +233,10 @@ class CadView @JvmOverloads constructor(
 
     fun setDocument(newDoc: CadDocument, fit: Boolean = true) {
         newDoc.ensureModelLayout()
-        newDoc.applyLayout(null)
-        activeLayoutName = null
+        // 默认停在图元最多的那一页：天正图常把主体画在图纸空间，一律看模型空间会像"没打开"
+        val primary = newDoc.primaryLayoutName()
+        newDoc.applyLayout(primary)
+        activeLayoutName = primary
         dropGestureSnapshot()
         maskLookup = null
         maskRef = null
@@ -355,12 +357,18 @@ class CadView @JvmOverloads constructor(
 
     private fun beginGesture() {
         if (gestureBitmap != null || width <= 0 || height <= 0) return
-        // 快照上限 24MB：屏幕特别大就老实逐帧重画，别为了顺滑把内存撑爆
-        if (width.toLong() * height.toLong() * 4 > 24L * 1024 * 1024) return
-        val bmp = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
-            .getOrNull() ?: return
-        renderScene(Canvas(bmp))
-        gestureBitmap = bmp
+        // v1.0.14：直接复用上一帧的离屏位图，按下不再整帧重画。
+        // 老做法在 ACTION_DOWN 里 renderScene 一次，图元多的页（十万级）按下就卡一下。
+        val fb = frameBitmap
+        if (fb != null && !fb.isRecycled && fb.width == width && fb.height == height) {
+            gestureBitmap = fb
+        } else {
+            // 没有离屏帧（超大屏，超过 24MB）就老实现画一张
+            val bmp = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+                .getOrNull() ?: return
+            renderScene(Canvas(bmp))
+            gestureBitmap = bmp
+        }
         snapScale = scale
         snapOffsetX = offsetX
         snapOffsetY = offsetY
@@ -368,16 +376,15 @@ class CadView @JvmOverloads constructor(
 
     /** 抬手/取消/换图：丢掉快照，下一帧重画高清 */
     private fun endGesture() {
-        val bmp = gestureBitmap ?: return
+        if (gestureBitmap == null) return
+        // 快照可能就是复用的帧缓冲，这里只解引用，不 recycle
         gestureBitmap = null
-        bmp.recycle()
         invalidate()
     }
 
     private fun dropGestureSnapshot() {
-        val bmp = gestureBitmap ?: return
+        if (gestureBitmap == null) return
         gestureBitmap = null
-        if (!bmp.isRecycled) bmp.recycle()
     }
 
     // ------------------------------------------------------------ 绘制
@@ -385,6 +392,21 @@ class CadView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (!viewReady) fitToView()
+    }
+
+    /** 离屏帧缓冲：每帧画在这里，再贴到屏幕；手势直接拿它当快照 */
+    private var frameBitmap: Bitmap? = null
+
+    private fun frameBuffer(): Bitmap? {
+        if (width <= 0 || height <= 0) return null
+        // 上限 24MB：屏幕特别大就老实直接画，别为了顺滑把内存撑爆
+        if (width.toLong() * height.toLong() * 4 > 24L * 1024 * 1024) return null
+        val cur = frameBitmap
+        if (cur != null && !cur.isRecycled && cur.width == width && cur.height == height) return cur
+        if (cur != null && !cur.isRecycled) cur.recycle()
+        frameBitmap = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+            .getOrNull()
+        return frameBitmap
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -401,7 +423,13 @@ class CadView @JvmOverloads constructor(
             drawCursor(canvas)
             return
         }
-        renderScene(canvas)
+        val fb = frameBuffer()
+        if (fb == null) {
+            renderScene(canvas)
+            return
+        }
+        renderScene(Canvas(fb))
+        canvas.drawBitmap(fb, 0f, 0f, null)
     }
 
     private fun renderScene(canvas: Canvas) {
@@ -620,15 +648,26 @@ class CadView @JvmOverloads constructor(
             )
         }
 
-        fun emit(e: CadEntity) {
+        fun emit(e: CadEntity, b: Bounds?) {
             if (applyLayoutMask && !allowed(d, e)) return
             val layer = d.layerOf(e.layer)
             if (!layer.visible) return
+            // 亚像素剔除：整条图元在屏幕上不到 0.7px，画了也只是一粒灰，直接跳过
+            if (b != null && e !is TextEntity && e !is PointEntity) {
+                val wpx = (b.maxX - b.minX) * unit
+                val hpx = (b.maxY - b.minY) * unit
+                if (max(wpx, hpx) < 0.7f) return
+            }
             when (e) {
                 is TextEntity -> {
                     val worldScale = toWorld.scaleY
                     val sizePx = (e.height * worldScale * scale).toFloat()
-                    if (sizePx in 4f..4000f && textBuffer.size < 8000) {
+                    // 门槛从 4px 降到 2.2px：A1 表格里的 2.5mm 字，整页适应屏幕时只有 3px 出头，
+                    // 老门槛把它们全丢了（用户反馈"表格里文字不显示"就是这个）。
+                    // 数量上按字号取舍：先保证大字的可读性，超过上限就只收 ≥6px 的
+                    if (sizePx >= 2.2f && sizePx <= 4000f &&
+                        (textBuffer.size < 5000 || sizePx >= 6f) && textBuffer.size < 12000
+                    ) {
                         val wp = toWorld.apply(e.position)
                         textBuffer.add(
                             TextDraw(
@@ -665,8 +704,11 @@ class CadView @JvmOverloads constructor(
             }
         }
 
-        if (index != null) index.forEachIn(localView) { e, _ -> emit(e) }
-        else for (e in entities) emit(e)
+        if (index != null) {
+            index.forEachIn(localView) { e, b -> emit(e, b) }
+        } else {
+            for (e in entities) emit(e, null)
+        }
 
         canvas.restore()
     }
@@ -747,10 +789,15 @@ class CadView @JvmOverloads constructor(
             }
             textPaint.textSize = t.sizePx
             textPaint.color = t.color
-            canvas.save()
-            canvas.rotate(-t.rotDeg, cx, cy)
-            canvas.drawText(t.text.text, cx, cy, textPaint)
-            canvas.restore()
+            if (abs(t.rotDeg) < 0.05f) {
+                // 正排文字占绝大多数（表格尤其），省掉一次 save/rotate/restore
+                canvas.drawText(t.text.text, cx, cy, textPaint)
+            } else {
+                canvas.save()
+                canvas.rotate(-t.rotDeg, cx, cy)
+                canvas.drawText(t.text.text, cx, cy, textPaint)
+                canvas.restore()
+            }
             if (clip != null) canvas.restore()
         }
     }

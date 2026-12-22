@@ -36,7 +36,7 @@ import kotlin.math.sin
  * 支持版本：AC1009 ~ AC1032 的常见图元子集
  * 图元：LINE / POINT / LWPOLYLINE(含凸度) / POLYLINE+VERTEX(含凸度) / CIRCLE / ARC /
  *      TEXT / MTEXT / SOLID / 3DFACE / ELLIPSE(离散) / SPLINE(按 NURBS 采样) /
- *      HATCH(只画边界轮廓) / LEADER / INSERT / DIMENSION(按匿名块) / VIEWPORT
+ *      HATCH(只画边界轮廓) / LEADER / INSERT / DIMENSION(按匿名块) / ACAD_TABLE(按匿名块) / VIEWPORT
  *
  * v1.0.13 的关键变化：**块参照不再展开**。
  * 之前把 INSERT 递归炸开成独立图元，3900 万字节的天正图纸展开量十万级，
@@ -822,6 +822,26 @@ class DxfReader {
                 )
             }
 
+            // 表格（ACAD_TABLE）：格子线、单元格文字都装在它引用的匿名块 *Txx 里。
+            // 块内坐标本来就是世界坐标，这里用单位变换直接引用；找不到块就安静跳过。
+            "ACAD_TABLE" -> {
+                val byName = s(2)?.trim().orEmpty()
+                val byHandle = listOfNotNull(s(343), s(342))
+                    .map { blockRecordNames[it.uppercase()] }
+                    .firstOrNull { !it.isNullOrBlank() }
+                val name = byName.ifBlank { byHandle.orEmpty() }.uppercase()
+                if (name.isBlank()) emptyList()
+                else listOf(
+                    InsertEntity(
+                        layer = byLayer,
+                        blockName = name,
+                        position = Point2(0.0, 0.0),
+                        colorAci = colorAci,
+                        handle = handle
+                    )
+                )
+            }
+
             // 布局视口：纸面空间只有靠它才能看到模型内容
             "VIEWPORT" -> {
                 // DXF 里 40 是视口高、41 是视口宽；早先按 40=宽 读，非方形视口会横竖颠倒
@@ -963,7 +983,7 @@ class DxfReader {
         val SILENT_TYPES = setOf(
             "HATCH", "VIEWPORT", "ATTDEF", "SEQEND", "VERTEX", "BLOCK", "ENDBLK",
             "ENDSEC", "SECTION", "TABLE", "ENDTAB", "LAYER", "STYLE", "LTYPE",
-            "ACAD_TABLE", "MLEADER", "WIPEOUT", "HELIX", "REGION", "3DSOLID",
+            "MLEADER", "WIPEOUT", "HELIX", "REGION", "3DSOLID",
             "BODY", "MULTILEADER", "OLE2FRAME", "IMAGE", "PDFUNDERLAY", "XLINE", "RAY"
         )
     }

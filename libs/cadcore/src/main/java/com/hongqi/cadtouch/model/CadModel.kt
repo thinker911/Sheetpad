@@ -389,6 +389,25 @@ class CadDocument(
 
     fun isVisible(e: CadEntity): Boolean = layerOf(e.layer).visible
 
+    /**
+     * 打开文件时该先看哪一页：图元最多的那一页（并列时优先模型空间）。
+     *
+     * 天正这类图常把主体画在图纸空间，模型空间只剩几个设备符号；一律默认停在
+     * 模型空间会让用户看到一张近乎空白的画布，以为"没打开"。切页仍然由布局面板控制。
+     */
+    fun primaryLayoutName(): String {
+        var best = layouts.firstOrNull()?.name ?: "模型空间"
+        var bestCount = -1
+        for (layout in layouts) {
+            val count = layout.entityIndices?.size ?: 0
+            if (count > bestCount) {
+                bestCount = count
+                best = layout.name
+            }
+        }
+        return best
+    }
+
     fun contentBounds(): Bounds? {
         var b: Bounds? = null
         val keep = layoutMask

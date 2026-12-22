@@ -227,6 +227,8 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                         if (target != null && view.doc !== target) {
                             view.onStatus = { msg -> status = msg }
                             view.setDocument(target, fit = true)
+                            // 与 CadView 保持一致：默认页是图元最多的那一页，面板要跟着高亮
+                            activeLayout = target.primaryLayoutName()
                         }
                     },
                     modifier = Modifier.fillMaxSize()
