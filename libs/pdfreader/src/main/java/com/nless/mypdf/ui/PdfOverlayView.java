@@ -107,6 +107,11 @@ public class PdfOverlayView extends View {
 
     private OnTextRequestListener textRequestListener;
 
+    /** v1.0.26：批注栈变化回调，用来把撤销 / 保存按钮的「能不能按」画成两档颜色 */
+    public interface OnHistoryChangedListener {
+        void onHistoryChanged(boolean canUndo, boolean canSave);
+    }
+
     public interface OnTextSelectionChangedListener {
         void onTextSelectionChanged(boolean active, String selectedText);
     }
@@ -206,6 +211,21 @@ public class PdfOverlayView extends View {
         actionStack.clear();
         cancelActiveDrawing();
         invalidate();
+        notifyHistoryChanged();
+    }
+
+    private OnHistoryChangedListener historyChangedListener;
+
+    public void setOnHistoryChangedListener(OnHistoryChangedListener listener) {
+        this.historyChangedListener = listener;
+        notifyHistoryChanged();
+    }
+
+    private void notifyHistoryChanged() {
+        if (historyChangedListener != null) {
+            boolean has = !actionStack.isEmpty();
+            historyChangedListener.onHistoryChanged(has, has);
+        }
     }
 
     public boolean isActionStackEmpty() {
@@ -290,6 +310,7 @@ public class PdfOverlayView extends View {
         if (!actionStack.isEmpty()) {
             actionStack.pop();
             invalidate();
+            notifyHistoryChanged();
         }
     }
 
@@ -337,6 +358,7 @@ public class PdfOverlayView extends View {
                 bounds
         ));
         invalidate();
+        notifyHistoryChanged();
     }
 
     /**
@@ -999,6 +1021,7 @@ public class PdfOverlayView extends View {
                     alpha,
                     bounds
             ));
+            notifyHistoryChanged();
         } else {
             RectF bounds = new RectF(
                     Math.min(activeStartX, activeCurrentX),
@@ -1019,6 +1042,7 @@ public class PdfOverlayView extends View {
                     alpha,
                     bounds
             ));
+            notifyHistoryChanged();
         }
     }
 

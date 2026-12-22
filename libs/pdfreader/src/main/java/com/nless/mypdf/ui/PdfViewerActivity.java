@@ -225,11 +225,11 @@ public class PdfViewerActivity extends AppCompatActivity {
 
     private LinearLayout llDoodleProperties;
     private TextView tvPenTool, tvArrowTool, tvShapeTool;
-    private SeekBar seekDoodleSize;
+    private BrushSizeSlider seekDoodleSize;
 
     private LinearLayout llTextProperties;
     private TextView tvStyleBold, tvStyleItalic, tvStyleUnderline;
-    private SeekBar seekTextSize;
+    private BrushSizeSlider seekTextSize;
 
     private TextView tvSearchModeSelector;
     private EditText etSearchKeyword;
@@ -409,6 +409,11 @@ public class PdfViewerActivity extends AppCompatActivity {
         tvAnnotationPageWarning = findViewById(R.id.tv_annotation_page_warning);
         ivUndo = findViewById(R.id.iv_undo);
         ivSave = findViewById(R.id.iv_save);
+        // v1.0.26：能撤销 / 能保存时实天青，栈空时同色 38% 透明
+        if (pdfOverlay != null) {
+            pdfOverlay.setOnHistoryChangedListener((canUndo, canSave) -> updateHistoryButtonsTint(canUndo, canSave));
+        }
+        updateHistoryButtonsTint(false, false);
         ivMore = findViewById(R.id.iv_more);
         dividerLine = findViewById(R.id.divider_line);
 
@@ -535,13 +540,14 @@ public class PdfViewerActivity extends AppCompatActivity {
             tvStyleUnderline.setTextColor(getColor(isTextUnderline ? R.color.sp_accent : R.color.sp_text_dim_on_glass));
         });
 
-        seekDoodleSize.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if(pdfOverlay != null) pdfOverlay.setStrokeWidth(progress + 2f);
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        // v1.0.26：自绘滑条，整条都能按，滑块圆圈随线宽实时变大
+        seekDoodleSize.setMax(30);
+        seekDoodleSize.setValue(5);
+        seekDoodleSize.setOnValueChangedListener(v -> {
+            if (pdfOverlay != null) pdfOverlay.setStrokeWidth(v + 2f);
         });
+        seekTextSize.setMax(50);
+        seekTextSize.setValue(16);
 
         btnReadVertical.setOnClickListener(v -> switchReadingDirection(false));
         btnReadHorizontal.setOnClickListener(v -> {
@@ -1346,6 +1352,14 @@ public class PdfViewerActivity extends AppCompatActivity {
         }
     }
 
+    /** 撤销 / 保存图标的两档颜色：可用实天青，不可用同色 38% */
+    private void updateHistoryButtonsTint(boolean canUndo, boolean canSave) {
+        int on = getColor(R.color.sp_accent);
+        int off = (on & 0x00FFFFFF) | 0x61000000;
+        if (ivUndo != null) ivUndo.setColorFilter(canUndo ? on : off);
+        if (ivSave != null) ivSave.setColorFilter(canSave ? on : off);
+    }
+
     private void clearTextSelectionUi() {
         textSelectionRequestId++;
         if (textSelectionActionMode != null) {
@@ -1400,7 +1414,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             if (chip == null) continue;
             boolean on = chip == activeChip;
             chip.setSelected(on);
-            chip.setTextColor(getColor(on ? R.color.sp_accent : R.color.sp_text_on_glass));
+            chip.setTextColor(getColor(on ? R.color.sp_accent : R.color.sp_text_dim_on_glass));
         }
 
         currentActiveTool = toolName;
@@ -1447,49 +1461,121 @@ public class PdfViewerActivity extends AppCompatActivity {
             }
         }
 
-        ColorStateList csl = ColorStateList.valueOf(currentDrawColor);
-        // v1.0.25：未达部分也常显一条浅轨（当前色 22% 透明度），否则右边的条被当成空白
-        ColorStateList trackCsl = ColorStateList.valueOf(
-                (currentDrawColor & 0x00FFFFFF) | 0x38000000);
-        seekDoodleSize.setProgressTintList(csl);
-        seekDoodleSize.setThumbTintList(csl);
-        seekDoodleSize.setProgressBackgroundTintList(trackCsl);
-        seekTextSize.setProgressTintList(csl);
-        seekTextSize.setThumbTintList(csl);
-        seekTextSize.setProgressBackgroundTintList(trackCsl);
+        // v1.0.26：两条自绘滑条自己管颜色——已达部分实色，未达部分同色 22% 常显浅轨
+        seekDoodleSize.setColors(currentDrawColor);
+        seekTextSize.setColors(currentDrawColor);
     }
 
+    /**
+     * v1.0.26：添加文本批注的输入框从系统 AlertDialog 换成白 95% 玻璃面板，
+     * 跟右上 ⋮ 菜单一套材质；弹出即拉软键盘，按钮是两枚胶囊（取消 = 浅黑字，确定 = 天青实心）。
+     */
     private void setupTextInputCallback() {
-        if (pdfOverlay != null) {
-            pdfOverlay.setOnTextRequestListener((pageIndex, pageX, pageY) -> {
-                final android.widget.EditText input = new android.widget.EditText(this);
-                input.setSingleLine(false);
-                input.setMinLines(2);
-                input.setHint("输入要附加到 PDF 的文本批注");
-                new AlertDialog.Builder(this)
-                        .setTitle("添加文本批注")
-                        .setView(input)
-                        .setPositiveButton("确定", (dialog, which) -> {
-                            String text = input.getText().toString();
-                            if (!text.trim().isEmpty()) {
-                                int size = seekTextSize.getProgress() + 10;
-                                pdfOverlay.addTextAction(
-                                        text,
-                                        pageIndex,
-                                        pageX,
-                                        pageY,
-                                        currentDrawColor,
-                                        size,
-                                        isTextBold,
-                                        isTextItalic,
-                                        isTextUnderline
-                                );
-                            }
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
+        if (pdfOverlay == null) return;
+        pdfOverlay.setOnTextRequestListener((pageIndex, pageX, pageY) -> {
+            int pad = dp(18);
+
+            LinearLayout panel = new LinearLayout(this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackgroundResource(R.drawable.bg_sp_menu_panel);
+            panel.setPadding(pad, dp(16), pad, dp(14));
+
+            TextView title = new TextView(this);
+            title.setText("添加文本批注");
+            title.setTextSize(15f);
+            title.setTextColor(getColor(R.color.sp_text_on_glass));
+            title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            panel.addView(title, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            final android.widget.EditText input = new android.widget.EditText(this);
+            input.setSingleLine(false);
+            input.setMinLines(3);
+            input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            input.setTextSize(14f);
+            input.setTextColor(getColor(R.color.sp_text_on_glass));
+            input.setHintTextColor(getColor(R.color.sp_text_dim_on_glass));
+            input.setHint("输入要附加到 PDF 的文本批注");
+            input.setBackgroundResource(R.drawable.bg_sp_input);
+            input.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            inputLp.topMargin = dp(12);
+            panel.addView(input, inputLp);
+
+            LinearLayout btnRow = new LinearLayout(this);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            btnRow.setGravity(android.view.Gravity.END);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowLp.topMargin = dp(14);
+            panel.addView(btnRow, rowLp);
+
+            final android.app.Dialog dialog = new android.app.Dialog(this);
+            dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+
+            TextView cancel = new TextView(this);
+            cancel.setText("取消");
+            cancel.setTextSize(13.5f);
+            cancel.setTextColor(getColor(R.color.sp_text_dim_on_glass));
+            cancel.setBackgroundResource(R.drawable.bg_sp_capsule_ghost);
+            cancel.setGravity(android.view.Gravity.CENTER);
+            cancel.setPadding(dp(18), dp(9), dp(18), dp(9));
+            cancel.setOnClickListener(v -> dialog.dismiss());
+            btnRow.addView(cancel);
+
+            TextView confirm = new TextView(this);
+            confirm.setText("确定");
+            confirm.setTextSize(13.5f);
+            confirm.setTextColor(0xFF08242E);
+            confirm.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            confirm.setBackgroundResource(R.drawable.bg_sp_chip_accent);
+            confirm.setGravity(android.view.Gravity.CENTER);
+            confirm.setPadding(dp(18), dp(9), dp(18), dp(9));
+            confirm.setOnClickListener(v -> {
+                String text = input.getText().toString();
+                if (!text.trim().isEmpty()) {
+                    int size = seekTextSize.getValue() + 10;
+                    pdfOverlay.addTextAction(
+                            text,
+                            pageIndex,
+                            pageX,
+                            pageY,
+                            currentDrawColor,
+                            size,
+                            isTextBold,
+                            isTextItalic,
+                            isTextUnderline
+                    );
+                }
+                dialog.dismiss();
             });
-        }
+            LinearLayout.LayoutParams confirmLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            confirmLp.leftMargin = dp(10);
+            btnRow.addView(confirm, confirmLp);
+
+            dialog.setContentView(panel);
+            android.view.Window window = dialog.getWindow();
+            if (window != null) {
+                window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+                window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                        | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+            dialog.show();
+            if (window != null) {
+                int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(360));
+                window.setLayout(width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            // 弹出即聚焦并拉起软键盘，不用再点一下输入框
+            input.requestFocus();
+            if (window != null) {
+                window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                        | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+        });
     }
 
     private void loadPdfFromIntent() {

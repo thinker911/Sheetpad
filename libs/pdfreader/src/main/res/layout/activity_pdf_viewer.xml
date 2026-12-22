@@ -310,12 +310,15 @@
                 android:layout_height="1dp"
                 android:background="@color/sp_glass_line" />
 
+            <!--
+                v1.0.26：外框到胶囊也留 10dp（跟胶囊之间那 10dp 一个值），
+                以前上下是 0、左右只有 5dp，三个格子直接贴在外框和分割线上。
+            -->
             <LinearLayout
                 android:id="@+id/ll_edit_tools_row"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:paddingStart="5dp"
-                android:paddingEnd="5dp"
+                android:layout_height="wrap_content"
+                android:padding="10dp"
                 android:background="@android:color/transparent"
                 android:gravity="center"
                 android:orientation="horizontal">
@@ -323,7 +326,7 @@
                 <ImageView
                     android:id="@+id/iv_tool_drag"
                     android:layout_width="0dp"
-                    android:layout_height="match_parent"
+                    android:layout_height="48dp"
                     android:layout_marginStart="5dp"
                     android:layout_marginEnd="5dp"
                     android:layout_weight="1"
@@ -335,7 +338,7 @@
                 <ImageView
                     android:id="@+id/iv_tool_doodle"
                     android:layout_width="0dp"
-                    android:layout_height="match_parent"
+                    android:layout_height="48dp"
                     android:layout_marginStart="5dp"
                     android:layout_marginEnd="5dp"
                     android:layout_weight="1"
@@ -347,7 +350,7 @@
                 <ImageView
                     android:id="@+id/iv_tool_text"
                     android:layout_width="0dp"
-                    android:layout_height="match_parent"
+                    android:layout_height="48dp"
                     android:layout_marginStart="5dp"
                     android:layout_marginEnd="5dp"
                     android:layout_weight="1"
@@ -418,7 +421,7 @@
                         android:background="@drawable/bg_tool_cell"
                         android:gravity="center"
                         android:text="箭头"
-                        android:textColor="@color/sp_text_on_glass"
+                        android:textColor="@color/sp_text_dim_on_glass"
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
@@ -430,7 +433,7 @@
                         android:background="@drawable/bg_tool_cell"
                         android:gravity="center"
                         android:text="矩形"
-                        android:textColor="@color/sp_text_on_glass"
+                        android:textColor="@color/sp_text_dim_on_glass"
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -451,15 +454,14 @@
                         android:textColor="@color/sp_accent_on_glass"
                         android:textSize="11sp" />
 
-                    <SeekBar
+                    <!-- v1.0.26：换成自绘滑条——整条 44dp 都能按，滑块圆圈随线宽变大变小 -->
+                    <com.nless.mypdf.ui.BrushSizeSlider
                         android:id="@+id/seek_doodle_size"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:max="30"
-                        android:paddingStart="8dp"
-                        android:paddingEnd="4dp"
-                        android:progress="5" />
+                        android:layout_height="44dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginEnd="2dp"
+                        android:layout_weight="1" />
                 </LinearLayout>
 
                 <!-- 行 3：颜色 -->
@@ -559,17 +561,15 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="字号"
-                            android:textColor="@color/sp_text_on_glass"
+                            android:textColor="@color/sp_accent_on_glass"
                             android:textSize="11sp" />
 
-                        <SeekBar
+                        <com.nless.mypdf.ui.BrushSizeSlider
                             android:id="@+id/seek_text_size"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:max="50"
-                            android:paddingStart="6dp"
-                            android:paddingEnd="6dp"
-                            android:progress="16" />
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1" />
                     </LinearLayout>
                 </LinearLayout>
 

@@ -10,11 +10,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,7 +40,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,11 +61,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.sheetpad.app.BuildConfig
 import com.sheetpad.app.R
 import com.sheetpad.app.data.FileKinds
@@ -749,8 +753,20 @@ private fun SettingsSheet(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        // v1.0.26：整页 edge-to-edge——内容铺到状态栏和导航栏底下，背景一路铺满
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            val window = (dialogView.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+            // 窗口自己不留底色、不加系统 dim，遮罩由页面自己画
+            window.setDimAmount(0f)
+            window.setBackgroundDrawable(null)
+        }
+
         if (showCache) {
             CacheSettingsScreen(
                 cacheBytes = cacheBytes,
@@ -762,26 +778,28 @@ private fun SettingsSheet(
                 onBack = { showCache = false }
             )
         } else {
-            BoxWithConstraints(
+            Box(
                 Modifier
                     .fillMaxSize()
                     .background(Color(0xCC04070A))
                     .combinedClickable(onClick = onDismiss)
             ) {
+                // v1.0.26：整个左边半屏——宽 50%、从屏幕顶到底满高，不是高度随内容收缩的卡片
                 Column(
                     Modifier
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.TopStart)
                         .fillMaxWidth(0.5f)
-                        .heightIn(max = maxHeight * 0.82f)
+                        .fillMaxHeight()
                         .clip(RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
                         .background(Color(0xFF141B21))
                         .border(
                             BorderStroke(1.dp, Color(0x14FFFFFF)),
                             RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
                         )
-                        .verticalScroll(rememberScrollState())
-                        .navigationBarsPadding()
                         .combinedClickable(onClick = {})
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 8.dp, vertical = 14.dp)
                 ) {
                     Text(
