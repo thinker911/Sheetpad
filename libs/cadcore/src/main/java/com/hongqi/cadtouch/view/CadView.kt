@@ -646,7 +646,9 @@ class CadView @JvmOverloads constructor(
         val clip: Bounds?,
         val widthFactor: Float,
         /** MTEXT 折行宽度（屏幕像素），0 = 不折行 */
-        val boxWidthPx: Float
+        val boxWidthPx: Float,
+        /** MTEXT 行距系数（组码 43，1.0 = 单倍） */
+        val lineSpacing: Float
     )
 
     private val textBuffer = ArrayList<TextDraw>(256)
@@ -791,8 +793,12 @@ class CadView @JvmOverloads constructor(
                         val cellX = (worldToScreenX(wp.x) / 4f).toInt()
                         val cellY = (worldToScreenY(wp.y) / 4f).toInt()
                         val sizeBucket = (sizePx * 0.5f).toInt()
+                        // v1.0.31：去重键带上文本内容。原来只按 4px 像素格 + 字号桶去重，
+                        // 说明文字密排时相邻两行只差 3px，第二行直接被当成重复丢了——
+                        // 用户看到的"缺行、串行"。内容不同就不算重复。
                         val cellKey = (cellX.toLong() shl 40) xor
-                            ((cellY.toLong() and 0xFFFFF) shl 20) xor sizeBucket.toLong()
+                            ((cellY.toLong() and 0xFFFFF) shl 20) xor sizeBucket.toLong() xor
+                            (e.text.hashCode().toLong() shl 4)
                         if (!textCells.add(cellKey)) return
                         textBuffer.add(
                             TextDraw(
@@ -805,7 +811,8 @@ class CadView @JvmOverloads constructor(
                                     abs(toWorld.scaleX) / sy
                                 }).toFloat().coerceIn(0.05f, 10f),
                                 // MTEXT 参考矩形宽度换算成屏幕像素：有宽度就按它折行
-                                (e.boxWidth * abs(toWorld.scaleX) * scale).toFloat()
+                                (e.boxWidth * abs(toWorld.scaleX) * scale).toFloat(),
+                                e.lineSpacing.toFloat().coerceIn(0.5f, 4f)
                             )
                         )
                     }
@@ -933,7 +940,8 @@ class CadView @JvmOverloads constructor(
                 val limit = t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f)
                 rawLines.flatMap { wrapToWidth(it, limit) }
             } else rawLines
-            val lineStep = t.sizePx * 1.55f
+            // 行距 = 1.55×字高 × MTEXT 行距系数（v1.0.31：不再一律 1.55）
+            val lineStep = t.sizePx * 1.55f * t.lineSpacing
             val rotated = abs(t.rotDeg) >= 0.05f
             if (rotated) {
                 canvas.save()

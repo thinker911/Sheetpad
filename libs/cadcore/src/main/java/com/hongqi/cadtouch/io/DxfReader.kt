@@ -130,6 +130,9 @@ class DxfReader {
     private val layoutByHandle = LinkedHashMap<String, String>()
     private val warnings = LinkedHashSet<String>()
 
+    /** 没有块引用、无法还原的表格数量（只用于诊断提示） */
+    private var tablesWithoutBlock = 0
+
     /** 解析进度（0~100），可选；大图在手机上看一眼进度条比干等强 */
     var onProgress: ((Int) -> Unit)? = null
 
@@ -746,11 +749,13 @@ class DxfReader {
                 val text = cleanMText(sb.toString())
                 // 组码 41 是参考矩形宽度：有它就按宽度折行，没有就只认 \P
                 val boxW = d(41, 0.0).let { if (it > 0 && it.isFinite()) it else 0.0 }
+                // 43 = 行距系数（1.0 单倍），源图压到 0.7~1.0 的密排说明很常见
+                val lineSp = d(43, 1.0).let { if (it.isFinite() && it > 0) it.coerceIn(0.5, 4.0) else 1.0 }
                 if (text.isBlank()) emptyList()
                 else listOf(
                     TextEntity(
                         byLayer, Point2(d(10), d(20)), h, text, d(50), colorAci, handle,
-                        boxWidth = boxW
+                        boxWidth = boxW, lineSpacing = lineSp
                     )
                 )
             }
@@ -844,7 +849,11 @@ class DxfReader {
                     flush()
                     val flags = item.value.toIntOrNull() ?: 0
                     var j = i + 1
-                    if (flags and 4 != 0) {
+                    // 92 的位含义：1=外部、2=折线路径、4=derived、8=文字框、16=最外层。
+                    // v1.0.31：折线路径是 bit 2，之前按 bit 4（derived）判，
+                    // 结果 92=5 的边路径被当成折线读、92=3 的折线路径被当成边路径读，
+                    // 两边都把圆心/种子点串进轮廓，画出一个点放射出去的扇形长线。
+                    if (flags and 2 != 0) {
                         // 折线路径：72 有无凸度、73 是否闭合、93 顶点数，随后是顶点
                         while (j < g.size && g[j].code != 93 && g[j].code != 97 && g[j].code != 98) j++
                         var count = 0
@@ -981,12 +990,18 @@ class DxfReader {
                     .map { blockRecordNames[it.uppercase()] }
                     .firstOrNull { !it.isNullOrBlank() }
                 val name = byName.ifBlank { byHandle.orEmpty() }.uppercase()
-                if (name.isBlank()) emptyList()
-                else listOf(
+                if (name.isBlank()) {
+                    if (warnings.add("表格内容缺失：ACAD_TABLE 未带块引用（DWG→DXF 时丢的），只能跳过")) {
+                        tablesWithoutBlock++
+                    }
+                    emptyList()
+                } else listOf(
                     InsertEntity(
                         layer = byLayer,
                         blockName = name,
-                        position = Point2(0.0, 0.0),
+                        // v1.0.31：位置取表格自己的 10/20。原来写死 (0,0)，
+                        // 一旦块内坐标是相对表格原点的，整张表会被搬到图纸原点去。
+                        position = Point2(d(10), d(20)),
                         colorAci = colorAci,
                         handle = handle
                     )
@@ -1119,14 +1134,20 @@ class DxfReader {
 
     private fun cleanMText(raw: String): String {
         var s = raw
-        // 段落符 \P → 换行
-        s = s.replace("\\P", "\n").replace("\\p", "\n")
-        // 去掉字体/颜色等格式串，如 \fSimSun|b0|i0|c134|p2;
-        s = Regex("\\\\[A-Za-z][^;\\\\{}]*;").replace(s, "")
+        // 段落符只有大写 \P 是换行。v1.0.31：以前把小写 \p 也当换行，
+        // 于是 \pxt0.888 这种段落格式串被劈成"一个空行 + xt0.888"，
+        // 说明文字整段被拆成碎片、行距全乱——用户看到的"文字挤成一团"。
+        s = s.replace("\\P", "\n")
+        s = s.replace("\\~", " ")
+        s = s.replace("\\\\", "\u0001")
+        s = s.replace("\\{", "{").replace("\\}", "}")
+        // 带分号的格式串：\fSimSun|b0|i0|c134|p2;  \H0.9x;  \pi-3.3,l3.3;
+        s = Regex("\\\\[A-Za-z][^\\\\{}]*;").replace(s, "")
+        // 不带分号的短参数码：\pxt0.888  \pxqc  \W1.2  \A1  \C3  \Q15  \L  \O
+        s = Regex("\\\\[A-Za-z][-+.0-9,A-Za-z]*x?").replace(s, "")
         // 去掉堆叠与花括号
         s = s.replace("{", "").replace("}", "")
-        s = s.replace("\\~", " ").replace("\\{", "{").replace("\\}", "}")
-        return s.trim()
+        return s.replace("\u0001", "\\").trim()
     }
 
     private companion object {

@@ -21,6 +21,7 @@ android {
             it.maxHeapSize = '3g'
             // 诊断参数要从 gradle 命令行透传进测试 JVM
             it.systemProperty('cad.diagnostic.dxf', System.getProperty('cad.diagnostic.dxf') ?: '')
+            it.systemProperty('cad.probe.dxf', System.getProperty('cad.probe.dxf') ?: '')
         }
     }
 }

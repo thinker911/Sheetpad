@@ -183,7 +183,14 @@ data class TextEntity(
      * 折行。以前只认 \P 的硬换行、不认宽度，整段就画成一条长线顶穿图框（用户反馈
      * "字太长显示"）。0 表示没有宽度约束。
      */
-    val boxWidth: Double = 0.0
+    val boxWidth: Double = 0.0,
+    /**
+     * MTEXT 行距系数（DXF 组码 43，1.0 = 单倍行距）。
+     *
+     * v1.0.31：以前行距写死 1.55×字高，源图里压到 0.7 的密排说明会被画得过松、
+     * 挤到隔壁栏；放到 1.3 的表格注记又会叠在一起。
+     */
+    val lineSpacing: Double = 1.0
 ) : CadEntity() {
     override fun withLayer(name: String) = copy(layer = name)
     override fun withColor(aci: Int) = copy(colorAci = aci)
