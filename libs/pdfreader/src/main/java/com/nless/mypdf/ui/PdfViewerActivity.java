@@ -15,12 +15,8 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
-import android.graphics.LinearGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Shader;
-import android.graphics.drawable.ShapeDrawable;
-import android.graphics.drawable.shapes.RectShape;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -229,7 +225,6 @@ public class PdfViewerActivity extends AppCompatActivity {
     private ImageView ivToolDrag, ivToolDoodle, ivToolText;
 
     // v1.0.28：阅读页上下两条深色遮罩，用代码画羽化渐变
-    private View topScrimView, bottomScrimView;
 
     // v1.0.27：底部玻璃提示条（取代系统 Toast）
     private PopupWindow glassHintPopup;
@@ -418,10 +413,6 @@ public class PdfViewerActivity extends AppCompatActivity {
         // 顶栏只留返回与“更多”，文件名不再占位；页码交给底部浮层
         if (tvTopTitle != null) tvTopTitle.setVisibility(View.GONE);
         tvPagePill = findViewById(R.id.tv_page_pill);
-        topScrimView = findViewById(R.id.top_scrim);
-        bottomScrimView = findViewById(R.id.bottom_scrim);
-        applyFeatheredScrim(topScrimView, true);
-        applyFeatheredScrim(bottomScrimView, false);
         tvAnnotationPageWarning = findViewById(R.id.tv_annotation_page_warning);
         ivUndo = findViewById(R.id.iv_undo);
         ivSave = findViewById(R.id.iv_save);
@@ -3332,46 +3323,6 @@ public class PdfViewerActivity extends AppCompatActivity {
                 // 同上
             }
         }).start();
-    }
-
-    /**
-     * v1.0.28 第 26 条：上下遮罩改成缓出曲线羽化。
-     *
-     * <p>原来是 `#99050809 → 透明` 的一条直线渐变（顶 104dp / 底 132dp）：斜率恒定，
-     * 到靠近屏幕中心那一端突然归零，真机看着就是一条清楚的分界。
-     * 现在用 24 段 stop 拼出 alpha 曲线 —— 顶部走 \((1-t)^{1.8}\)、底部走 \(t^{1.8}\) ——
-     * 越靠中心越平，末段斜率≈0，收尾就化开了，同时高度也拉长了（160dp / 204dp）。</p>
-     */
-    private void applyFeatheredScrim(View scrim, boolean fromTopEnd) {
-        if (scrim == null) return;
-        scrim.post(() -> {
-            int height = scrim.getHeight();
-            if (height <= 0) return;
-            final int base = 0x99050809;
-            final int baseAlpha = (base >>> 24) & 0xFF;
-            final int rgb = base & 0x00FFFFFF;
-            final int stops = 24;
-            int[] colors = new int[stops + 1];
-            float[] positions = new float[stops + 1];
-            for (int i = 0; i <= stops; i++) {
-                float t = i / (float) stops;
-                float curve = (float) Math.pow(1f - t, 1.8f);
-                colors[i] = (Math.round(baseAlpha * curve) << 24) | rgb;
-                positions[i] = t;
-            }
-            int[] finalColors = colors;
-            if (!fromTopEnd) {
-                // 底部遮罩：同一组色标反着铺，让最深的一档落在屏幕底边
-                finalColors = new int[colors.length];
-                for (int i = 0; i < colors.length; i++) {
-                    finalColors[i] = colors[colors.length - 1 - i];
-                }
-            }
-            ShapeDrawable drawable = new ShapeDrawable(new RectShape());
-            drawable.getPaint().setShader(new LinearGradient(
-                    0, 0, 0, height, finalColors, positions, Shader.TileMode.CLAMP));
-            scrim.setBackground(drawable);
-        });
     }
 
     private int dp(int value) {
