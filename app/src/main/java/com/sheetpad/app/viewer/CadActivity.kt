@@ -413,6 +413,9 @@ class WebDwgShellActivity : ComponentActivity() {
         refreshLayers()
         refreshLayouts()
         refreshDiagnostics()
+        if (!cacheWriterEnabled) {
+            note = "已使用 Web 转换缓存；DXF 仍需解析"
+        }
         mainHandler.postDelayed({
             evalString("window.Sheetpad?.zoomFit?.()")
         }, 350)
@@ -650,7 +653,9 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
         val file = File(path)
         progress = -1f
         status = "正在打开…"
-        val sha = withContext(Dispatchers.IO) { sha256(file) }
+        // 应用库文件名就是内容 SHA；只有外部直接打开的临时文件才需要现场通读计算。
+        val sha = sourceFingerprint(file).third
+            ?: withContext(Dispatchers.IO) { sha256(file) }
 
         // 1) 先看缓存：导入时已经预处理过，这里只读几 MB 二进制
         if (sha != null) {
@@ -1501,10 +1506,12 @@ private fun WebDwgErrorPane(
     }
 }
 
-private const val WEB_CONVERSION_SCHEMA = "mlight-dxf-v2"
+private const val WEB_CONVERSION_SCHEMA = "mlight-dxf-v3"
 private const val WEB_CONVERSION_PARSER_VERSION = "libredwg-web-0.8.9"
 private const val WEB_CONVERSION_MAX_FILES = 20
 private const val WEB_CONVERSION_MAX_BYTES = 1024L * 1024L * 1024L
+private const val WEB_DXF_FILE_NAME = "converted.dxf"
+private const val WEB_META_FILE_NAME = "meta.json"
 
 private data class PreparedWebFile(
     val file: File,
@@ -1540,17 +1547,25 @@ private fun sourceFingerprint(source: File): Triple<String, Long, String?> {
 }
 
 private fun webSourceKey(source: File): String {
-    val (identity, _, _) = sourceFingerprint(source)
+    val (identity, _, librarySha) = sourceFingerprint(source)
+    // 应用库直接用内容 SHA 做目录名，删除文件时无需反查缓存键。
+    if (librarySha != null) return librarySha
     val fingerprint = "$WEB_CONVERSION_SCHEMA|$WEB_CONVERSION_PARSER_VERSION|$identity"
     return MessageDigest.getInstance("SHA-1")
         .digest(fingerprint.toByteArray())
         .joinToString("") { "%02x".format(it) }
 }
 
+private fun webCacheRoot(context: Context): File =
+    File(context.filesDir, "web-dxf").apply { mkdirs() }
+
+private fun webCacheDir(context: Context, key: String): File =
+    File(webCacheRoot(context), key)
+
 private fun findConvertedDxf(context: Context, source: File, key: String): File? {
-    val dir = File(context.filesDir, "cad-converted")
-    val metaFile = File(dir, "$key.json")
-    val dxfFile = File(dir, "$key.dxf")
+    val dir = webCacheDir(context, key)
+    val metaFile = File(dir, WEB_META_FILE_NAME)
+    val dxfFile = File(dir, WEB_DXF_FILE_NAME)
     if (!metaFile.isFile || !dxfFile.isFile || dxfFile.length() < 64L) return null
     val metadata = runCatching { JSONObject(metaFile.readText()) }.getOrNull() ?: return null
     val (_, expectedMtime, expectedSha) = sourceFingerprint(source)
@@ -1602,22 +1617,26 @@ private fun prepareWebDwgOpen(context: Context, source: File): PreparedWebFile {
  * 接收 JS 分块导出的 DXF。WebView Binder 单次传字符串有大小限制，
  * 因此前端按 128K 字符切片，这里按序号顺序写入临时文件并在完成后原子改名。
  */
-private class WebDxfCacheStore(
+internal class WebDxfCacheStore(
     context: Context,
     private val source: File,
     private val onEvent: (String) -> Unit
 ) {
-    private val dir = File(context.filesDir, "cad-converted").apply { mkdirs() }
+    private val appContext = context.applicationContext
+    private val root = webCacheRoot(appContext)
     private val lock = Any()
     private var activeKey: String? = null
     private var output: FileOutputStream? = null
     private var tempFile: File? = null
     private var nextIndex = 0
     private var charCount = 0L
+    private var activeDir: File? = null
 
     fun begin(key: String, expectedChars: Long) = synchronized(lock) {
-        require(key.matches(Regex("[0-9a-f]{40}"))) { "invalid cache key" }
+        require(KEY_REGEX.matches(key)) { "invalid cache key" }
         closeLocked(deleteTemp = true)
+        val dir = File(root, key).apply { mkdirs() }
+        activeDir = dir
         val usable = dir.usableSpace
         val estimatedBytes = if (expectedChars > 0L) expectedChars * 3L else 0L
         if (usable < 300L * 1024L * 1024L ||
@@ -1625,7 +1644,7 @@ private class WebDxfCacheStore(
         ) {
             throw IllegalStateException("存储空间不足，未写入转换缓存")
         }
-        val tmp = File(dir, "$key.dxf.part")
+        val tmp = File(dir, "converted.dxf.part")
         activeKey = key
         tempFile = tmp
         output = FileOutputStream(tmp)
@@ -1652,7 +1671,8 @@ private class WebDxfCacheStore(
             stream.close()
             output = null
 
-            val target = File(dir, "$key.dxf")
+            val dir = tmp.parentFile ?: activeDir ?: return@synchronized false
+            val target = File(dir, WEB_DXF_FILE_NAME)
             if (target.exists()) target.delete()
             if (!tmp.renameTo(target)) {
                 tmp.inputStream().use { input ->
@@ -1676,7 +1696,7 @@ private class WebDxfCacheStore(
                 put("layouts", layouts)
                 put("createdAt", System.currentTimeMillis())
             }
-            File(dir, "$key.json").writeText(metadata.toString(), Charsets.UTF_8)
+            File(dir, WEB_META_FILE_NAME).writeText(metadata.toString(), Charsets.UTF_8)
             cleanupLruLocked(key)
             onEvent("dxf cache saved: ${target.length()} bytes, entities=$entities, layouts=$layouts")
             activeKey = null
@@ -1706,25 +1726,62 @@ private class WebDxfCacheStore(
         output = null
         if (deleteTemp) tempFile?.delete()
         tempFile = null
+        activeDir = null
         activeKey = null
         nextIndex = 0
         charCount = 0L
     }
 
     private fun cleanupLruLocked(currentKey: String) {
-        val dxfFiles = dir.listFiles { file -> file.isFile && file.name.endsWith(".dxf") }
-            ?.sortedByDescending { it.lastModified() }
+        val cacheDirs = root.listFiles { file -> file.isDirectory }
+            ?.mapNotNull { dir ->
+                val dxf = File(dir, WEB_DXF_FILE_NAME)
+                if (dxf.isFile) Triple(dir, dxf, dxf.lastModified()) else null
+            }
+            ?.sortedByDescending { it.third }
             ?: return
         var usedBytes = 0L
-        dxfFiles.forEachIndexed { index, file ->
+        cacheDirs.forEachIndexed { index, (dir, dxf, _) ->
             val withinCount = index < WEB_CONVERSION_MAX_FILES
-            val withinSize = usedBytes + file.length() <= WEB_CONVERSION_MAX_BYTES
-            if (file.nameWithoutExtension == currentKey || (withinCount && withinSize)) {
-                usedBytes += file.length()
+            val withinSize = usedBytes + dxf.length() <= WEB_CONVERSION_MAX_BYTES
+            if (dir.name == currentKey || (withinCount && withinSize)) {
+                usedBytes += dxf.length()
             } else {
-                file.delete()
-                File(dir, "${file.nameWithoutExtension}.json").delete()
+                dir.deleteRecursively()
             }
+        }
+    }
+
+    companion object {
+        private val KEY_REGEX = Regex("[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+        /**
+         * 删除首页文件时按内容 SHA 清理 Web 缓存。
+         * v3 使用 web-dxf/<sha>/；旧版扁平 cad-converted 元数据里记录了 sourceSha，也一并清理。
+         */
+        fun deleteForSourceShas(context: Context, shas: Collection<String>) {
+            val targets = shas.map { it.lowercase() }.toSet()
+            if (targets.isEmpty()) return
+
+            targets.forEach { sha ->
+                runCatching { File(context.filesDir, "web-dxf/$sha").deleteRecursively() }
+            }
+
+            val legacy = File(context.filesDir, "cad-converted")
+            legacy.listFiles { file -> file.isFile && file.name.endsWith(".json") }
+                ?.forEach { metaFile ->
+                    val sha = runCatching {
+                        JSONObject(metaFile.readText()).optString("sourceSha").lowercase()
+                    }.getOrNull()
+                    if (sha in targets) {
+                        val base = metaFile.nameWithoutExtension
+                        runCatching {
+                            metaFile.delete()
+                            File(legacy, "$base.dxf").delete()
+                            File(legacy, "$base.dxf.part").delete()
+                        }
+                    }
+                }
         }
     }
 }
@@ -1749,6 +1806,7 @@ private fun createDwgCanvasWebView(
     onCreated: (WebView) -> Unit
 ): WebView {
     val webView = WebView(context)
+    webView.setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
     onCreated(webView)
 
     webView.setLayerType(WebView.LAYER_TYPE_HARDWARE, null)

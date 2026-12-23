@@ -11,6 +11,7 @@ import com.sheetpad.app.data.DerivedCache
 import com.sheetpad.app.data.Importer
 import com.sheetpad.app.data.LibraryFile
 import com.sheetpad.app.data.LibraryStore
+import com.sheetpad.app.viewer.WebDxfCacheStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,8 +110,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 store.delete(shas)
-                // 删文件同时删它那份缓存：不留孤儿，也不占用户空间
+                // 同一源文件分别有原生模型缓存和 Web DXF 转换缓存，删除时两边一起清理。
                 cache.delete(shas)
+                WebDxfCacheStore.deleteForSourceShas(getApplication(), shas)
             }
             files = withContext(Dispatchers.IO) { store.list() }
             refreshCache()
