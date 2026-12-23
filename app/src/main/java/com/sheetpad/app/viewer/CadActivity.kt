@@ -156,6 +156,7 @@ class WebDwgShellActivity : ComponentActivity() {
     private var forceCompatDwg = false
     private var cacheFallbackUsed = false
     private var loadStartedAt = 0L
+    private var lastWebPhase = ""
     private var dxfCacheStore: WebDxfCacheStore? = null
 
     private var preparedFile by mutableStateOf<File?>(null)
@@ -442,24 +443,47 @@ class WebDwgShellActivity : ComponentActivity() {
             val json = decodeJsString(raw)?.let { runCatching { JSONObject(it) }.getOrNull() }
             val entityCount = json?.optInt("entities", 0) ?: 0
             val jsReady = json?.optBoolean("ready", false) ?: false
-            if (jsReady || entityCount > 0) {
-                onDocumentReady()
+            val drawable = if (json?.has("drawable") == true) {
+                json.optBoolean("drawable", false)
             } else {
-                status = when {
-                    cacheHit -> "正在解析缓存 DXF 并构建画面…"
-                    forceCompatDwg -> "正在转换 DWG 并构建画面…"
-                    else -> "正在解析 DWG 并构建画面，大图可能需要数十秒…"
+                jsReady || entityCount > 0
+            }
+            if (drawable) {
+                onDocumentReady(json)
+            } else {
+                val phase = json?.optString("phase").orEmpty().ifBlank { "parsing" }
+                if (phase != lastWebPhase) {
+                    appendLog("web phase: $phase, entities=$entityCount")
+                    lastWebPhase = phase
                 }
-                scheduleReadyCheck(1000)
+                status = webLoadingStatus(phase)
+                scheduleReadyCheck(600)
             }
         }
     }
 
-    private fun onDocumentReady() {
+    private fun webLoadingStatus(phase: String): String {
+        return when (phase) {
+            "building" -> when {
+                cacheHit -> "正在构建缓存 DXF 图形与文字…"
+                forceCompatDwg -> "正在转换 DWG 并构建图形…"
+                else -> "正在构建 DWG 图形与文字，大图可能需要数十秒…"
+            }
+            "text" -> "正在补全文字与标注…"
+            "framing" -> "正在取景并渲染首帧…"
+            else -> when {
+                cacheHit -> "正在解析 Web 缓存 DXF…"
+                forceCompatDwg -> "正在兼容转换 DWG…"
+                else -> "正在解析 DWG，大图可能需要数十秒…"
+            }
+        }
+    }
+
+    private fun onDocumentReady(state: JSONObject? = null) {
         if (ready) return
         ready = true
         status = ""
-        appendLog("model entities ready")
+        appendLog("drawable first frame ready: $state")
         refreshLayers()
         refreshLayouts()
         refreshDiagnostics()
@@ -470,13 +494,10 @@ class WebDwgShellActivity : ComponentActivity() {
         }
         val elapsedText = String.format(java.util.Locale.US, "%.1f", elapsedSeconds)
         note = when {
-            cacheHit -> "Web 缓存命中，DXF 解析与首屏用时 ${elapsedText}s"
-            forceCompatDwg -> "DWG 兼容转换与首屏用时 ${elapsedText}s"
-            else -> "DWG 解析与首屏用时 ${elapsedText}s"
+            cacheHit -> "Web 缓存命中，图形构建与首帧用时 ${elapsedText}s"
+            forceCompatDwg -> "DWG 兼容转换、图形构建与首帧用时 ${elapsedText}s"
+            else -> "DWG 解析、图形构建与首帧用时 ${elapsedText}s"
         }
-        mainHandler.postDelayed({
-            evalString("window.Sheetpad?.zoomFit?.()")
-        }, 350)
         if (cacheWriterEnabled && cacheKey != null) {
             val key = cacheKey
             mainHandler.postDelayed({
@@ -1329,14 +1350,24 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
             val json = jsonText?.let { runCatching { JSONObject(it) }.getOrNull() }
             val entityCount = json?.optInt("entities", 0) ?: 0
             val jsReady = json?.optBoolean("ready", false) ?: false
-            if (jsReady || entityCount > 0) {
+            val drawable = if (json?.has("drawable") == true) {
+                json.optBoolean("drawable", false)
+            } else {
+                jsReady || entityCount > 0
+            }
+            if (drawable) {
                 ready = true
                 status = ""
                 refreshLayers()
                 refreshLayouts()
             } else {
-                status = "正在解析 DWG，大图可能需要数十秒…"
-                mainHandler.postDelayed({ pollUntilDocumentReady() }, 700)
+                status = when (json?.optString("phase").orEmpty()) {
+                    "building" -> "正在构建图形与文字，大图可能需要数十秒…"
+                    "text" -> "正在补全文字与标注…"
+                    "framing" -> "正在取景并渲染首帧…"
+                    else -> "正在解析 DWG，大图可能需要数十秒…"
+                }
+                mainHandler.postDelayed({ pollUntilDocumentReady() }, 600)
             }
         }
     }
