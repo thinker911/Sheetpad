@@ -6,7 +6,6 @@ import com.hongqi.cadtouch.io.ArchiveBook
 import com.hongqi.cadtouch.io.ArchiveKind
 import com.sheetpad.app.data.FileKind
 import com.sheetpad.app.data.FileKinds
-import com.sheetpad.app.data.ViewerPrefs
 import java.io.File
 
 /**
@@ -28,8 +27,6 @@ object Opener {
             magic != ArchiveKind.UNKNOWN -> ArchiveActivity.intent(context, file, name)
             FileKinds.of(ext) == FileKind.ZIP -> ArchiveActivity.intent(context, file, name)
             FileKinds.of(ext) == FileKind.PDF -> PdfReader.intent(context, file, name)
-            ext == "dwg" && ViewerPrefs.dwgEngine(context) == ViewerPrefs.ENGINE_WEB ->
-                DwgWebActivity.intent(context, file, name)
             else -> CadActivity.intent(context, file, name)
         }
     }

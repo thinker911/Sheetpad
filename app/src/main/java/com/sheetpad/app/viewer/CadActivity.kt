@@ -1,9 +1,22 @@
 package com.sheetpad.app.viewer
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewClientCompat
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -12,8 +25,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +69,7 @@ import com.hongqi.cadtouch.model.CadLayer
 import com.hongqi.cadtouch.view.CadView
 import com.sheetpad.app.R
 import com.sheetpad.app.data.DerivedCache
+import com.sheetpad.app.data.ViewerPrefs
 import com.sheetpad.app.pdf.PdfActions
 import com.sheetpad.app.ui.MessagePill
 import com.sheetpad.app.ui.Palette
@@ -62,7 +78,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
+import java.io.FileInputStream
+import java.net.URLEncoder
 import java.security.MessageDigest
 
 class CadActivity : ComponentActivity() {
@@ -81,9 +101,15 @@ class CadActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra(EXTRA_PATH) ?: run { finish(); return }
         val name = intent.getStringExtra(EXTRA_NAME) ?: File(path).name
+        val useWebDwg = name.substringAfterLast('.', "").equals("dwg", ignoreCase = true) &&
+            ViewerPrefs.dwgEngine(this) == ViewerPrefs.ENGINE_WEB
         setContent {
             SheetpadTheme {
-                CadScreen(path = path, name = name, onBack = { finish() })
+                if (useWebDwg) {
+                    WebDwgScreen(path = path, name = name, onBack = { finish() })
+                } else {
+                    CadScreen(path = path, name = name, onBack = { finish() })
+                }
             }
         }
     }
@@ -516,6 +542,7 @@ private fun BoxScope.LayoutPanel(
     rows: List<Pair<String, Int>>,
     current: String,
     warning: String? = null,
+    showCounts: Boolean = true,
     onPick: (String) -> Unit
 ) {
     val names = rows
@@ -565,15 +592,19 @@ private fun BoxScope.LayoutPanel(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        when {
-                            index == 0 -> "模型"
-                            count == 0 -> "空"
-                            else -> "$count"
-                        },
-                        fontSize = 10.sp,
-                        color = if (selected) Palette.accent else Palette.sub
-                    )
+                    val trailing = when {
+                        index == 0 -> "模型"
+                        showCounts && count == 0 -> "空"
+                        showCounts -> "$count"
+                        else -> ""
+                    }
+                    if (trailing.isNotBlank()) {
+                        Text(
+                            trailing,
+                            fontSize = 10.sp,
+                            color = if (selected) Palette.accent else Palette.sub
+                        )
+                    }
                 }
             }
         }
@@ -621,4 +652,293 @@ private fun friendly(t: Throwable): String {
     } else {
         msg
     }
+}
+
+/**
+ * v1.0.36：复杂 DWG 使用 mlightcad Web 内核，但画布外的所有交互仍是阅图 v34 原生外壳。
+ * Web 自带 ribbon / 状态栏 / 布局条已在前端 CSS 中隐藏，这里只通过 window.Sheetpad 桥调用。
+ */
+@Composable
+private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
+    var ready by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var panel by remember { mutableIntStateOf(0) }
+    var measure by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var layers by remember { mutableStateOf<List<CadLayer>>(emptyList()) }
+    var layerCurrent by remember { mutableStateOf("") }
+    var layouts by remember { mutableStateOf<List<String>>(emptyList()) }
+    var activeLayout by remember { mutableStateOf("") }
+    val webRef = remember { mutableStateOf<WebView?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val dwgFile = remember(path) { File(path) }
+
+    fun evalString(script: String, onValue: (String?) -> Unit = {}) {
+        val web = webRef.value ?: return
+        web.evaluateJavascript(script) { raw -> onValue(decodeJsString(raw)) }
+    }
+
+    fun refreshLayers() {
+        evalString("window.Sheetpad?.getLayers?.()") { jsonText ->
+            val json = jsonText?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return@evalString
+            layerCurrent = json.optString("current").orEmpty()
+            val array = json.optJSONArray("layers") ?: return@evalString
+            val result = ArrayList<CadLayer>(array.length())
+            for (i in 0 until array.length()) {
+                val row = array.optJSONObject(i) ?: continue
+                result += CadLayer(
+                    name = row.optString("name"),
+                    visible = row.optBoolean("visible", true)
+                )
+            }
+            layers = result
+        }
+    }
+
+    fun refreshLayouts() {
+        evalString("window.Sheetpad?.getLayouts?.()") { jsonText ->
+            val json = jsonText?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return@evalString
+            activeLayout = json.optString("current").orEmpty()
+            val array = json.optJSONArray("layouts")
+            val result = buildList {
+                if (array != null) {
+                    for (i in 0 until array.length()) {
+                        array.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+                if (isEmpty() && activeLayout.isNotBlank()) add(activeLayout)
+            }
+            layouts = result
+        }
+    }
+
+    // mlightcad 的文档对象会先于 DWG 解析完成出现；不能桥一挂上就撤掉加载遮罩，
+    // 否则 20MB 图纸会表现为长时间黑屏、像“打不开”。等图层表真正有数据再进入可操作态。
+    fun pollUntilLayersReady() {
+        if (ready || error != null) return
+        evalString("window.Sheetpad?.getLayers?.()") { jsonText ->
+            if (ready || error != null) return@evalString
+            val json = jsonText?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val count = json?.optJSONArray("layers")?.length() ?: 0
+            if (count > 0) {
+                ready = true
+                refreshLayers()
+                refreshLayouts()
+            } else {
+                mainHandler.postDelayed({ pollUntilLayersReady() }, 600)
+            }
+        }
+    }
+
+    LaunchedEffect(panel, ready) {
+        if (!ready) return@LaunchedEffect
+        when (panel) {
+            1 -> refreshLayers()
+            2 -> refreshLayouts()
+        }
+    }
+
+    LaunchedEffect(note) {
+        if (note != null) {
+            delay(1800)
+            note = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
+            webRef.value?.apply {
+                stopLoading()
+                destroy()
+            }
+            webRef.value = null
+        }
+    }
+
+    CanvasShell(onBack = onBack, actions = emptyList()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                createDwgCanvasWebView(
+                    context = context,
+                    file = dwgFile,
+                    displayName = name,
+                    onReady = { pollUntilLayersReady() },
+                    onError = { message -> error = message },
+                    onCreated = { web -> webRef.value = web }
+                )
+            }
+        )
+
+        if (error == null && !ready) {
+            Veil("正在解析 DWG，大图可能需要数十秒…")
+        }
+
+        error?.let { ErrorPane(message = it, onBack = onBack) }
+
+        if (ready && error == null) {
+            CadTools(
+                layerCount = layers.size,
+                measure = measure,
+                measureCount = 0,
+                panel = panel,
+                onLayer = { panel = if (panel == 1) 0 else 1 },
+                onMeasure = {
+                    val next = !measure
+                    measure = next
+                    evalString(
+                        if (next) "window.Sheetpad?.startMeasure?.()"
+                        else "window.Sheetpad?.clearMeasure?.()"
+                    )
+                },
+                onLayout = { panel = if (panel == 2) 0 else 2 },
+                onClearMeasure = {
+                    measure = false
+                    evalString("window.Sheetpad?.clearMeasure?.()")
+                }
+            )
+
+            when (panel) {
+                1 -> LayerPanel(
+                    layers = layers,
+                    current = layerCurrent,
+                    onToggle = { layer, visible ->
+                        layers = layers.map {
+                            if (it.name == layer) it.copy(visible = visible) else it
+                        }
+                        evalString(
+                            "window.Sheetpad?.setLayerVisible?.(${JSONObject.quote(layer)}, $visible)"
+                        ) { ok -> if (ok != "true") refreshLayers() }
+                    },
+                    onPick = { layer ->
+                        layerCurrent = layer
+                        evalString(
+                            "window.Sheetpad?.setCurrentLayer?.(${JSONObject.quote(layer)})"
+                        )
+                        note = "当前层：$layer"
+                    }
+                )
+
+                2 -> {
+                    // mlightcad 的模型布局内部名是 Model；面板仍沿用 v34 的“模型”文案。
+                    val labels = layouts.associateWith { if (it == "Model") "模型" else it }
+                    val rows = layouts.map { (labels[it] ?: it) to -1 }
+                    val currentLabel = labels[activeLayout] ?: activeLayout
+                    LayoutPanel(
+                        rows = rows,
+                        current = currentLabel,
+                        showCounts = false,
+                        onPick = { pickedLabel ->
+                            val actual = labels.entries.firstOrNull { it.value == pickedLabel }?.key
+                                ?: pickedLabel
+                            activeLayout = actual
+                            panel = 0
+                            evalString(
+                                "window.Sheetpad?.setLayout?.(${JSONObject.quote(actual)})"
+                            )
+                            note = "已切换布局：$pickedLabel"
+                        }
+                    )
+                }
+            }
+        }
+
+        note?.let { text ->
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 92.dp)
+            ) {
+                MessagePill(text)
+            }
+        }
+    }
+}
+
+private fun decodeJsString(raw: String?): String? {
+    if (raw == null || raw == "null") return null
+    return runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: raw
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private fun createDwgCanvasWebView(
+    context: Context,
+    file: File,
+    displayName: String,
+    onReady: () -> Unit,
+    onError: (String) -> Unit,
+    onCreated: (WebView) -> Unit
+): WebView {
+    val webView = WebView(context)
+    onCreated(webView)
+
+    webView.setLayerType(WebView.LAYER_TYPE_HARDWARE, null)
+    webView.settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        allowFileAccess = false
+        allowContentAccess = false
+        mediaPlaybackRequiresUserGesture = true
+        cacheMode = WebSettings.LOAD_DEFAULT
+    }
+    webView.webChromeClient = object : WebChromeClient() {
+        override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+            Log.i(
+                "SheetpadWeb",
+                "${consoleMessage.message()} @${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}"
+            )
+            return true
+        }
+    }
+    webView.addJavascriptInterface(object {
+        @JavascriptInterface
+        fun onReady() {
+            webView.post(onReady)
+        }
+
+        @JavascriptInterface
+        fun onError(message: String?) {
+            webView.post { onError(message?.takeIf { it.isNotBlank() } ?: "图纸解析失败") }
+        }
+    }, "SheetpadNative")
+
+    val assetLoader = WebViewAssetLoader.Builder()
+        .addPathHandler("/dwg/") {
+            if (!file.isFile) {
+                WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
+            } else {
+                WebResourceResponse(
+                    "application/octet-stream",
+                    null,
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "no-store"),
+                    FileInputStream(file)
+                )
+            }
+        }
+        .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(context))
+        .build()
+
+    webView.webViewClient = object : WebViewClientCompat() {
+        override fun shouldInterceptRequest(
+            view: WebView,
+            request: WebResourceRequest
+        ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+
+        override fun onRenderProcessGone(
+            view: WebView?,
+            detail: android.webkit.RenderProcessGoneDetail?
+        ): Boolean {
+            onError("Web 渲染进程已退出，可能是图纸过大导致内存不足。可在查看设置中切回原生内核后重试。")
+            return true
+        }
+    }
+
+    val encodedName = URLEncoder.encode(displayName, "UTF-8")
+    webView.loadUrl(
+        "https://appassets.androidplatform.net/index.html?embed=1&name=$encodedName"
+    )
+    return webView
 }
