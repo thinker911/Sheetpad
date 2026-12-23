@@ -623,10 +623,13 @@ class WebDwgShellActivity : ComponentActivity() {
         }
         if (cacheWriterEnabled && cacheKey != null) {
             val key = cacheKey
+            // v1.1.2：dxfOut 是同步的大对象操作，20MB 施工图要占主线程好几秒。
+            // 以前 4.5s 就导，正好撞上用户第一次拖动 → “点一下等一秒”。
+            // 现在延到 60s，并与前端的手势静默期（8s 无操作）配合。
             mainHandler.postDelayed({
                 appendLog("dxf cache export scheduled")
                 evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
-            }, 4500)
+            }, 60000)
         }
     }
 
