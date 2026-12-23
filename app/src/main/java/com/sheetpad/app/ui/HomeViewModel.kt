@@ -36,11 +36,26 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
         private set
 
-    /** 设置页用的缓存情况：占用字节、缓存张数、上限（MB） */
+    /** 设置页用的缓存情况：原生模型、Web 转换结果和临时源文件分开统计。 */
     var cacheBytes by mutableStateOf(0L)
         private set
 
     var cacheCount by mutableStateOf(0)
+        private set
+
+    var nativeCacheBytes by mutableStateOf(0L)
+        private set
+
+    var nativeCacheCount by mutableStateOf(0)
+        private set
+
+    var webCacheBytes by mutableStateOf(0L)
+        private set
+
+    var webCacheCount by mutableStateOf(0)
+        private set
+
+    var tempCacheBytes by mutableStateOf(0L)
         private set
 
     var cacheLimitMb by mutableStateOf(DerivedCache.DEFAULT_LIMIT_MB)
@@ -122,12 +137,28 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshCache() {
         viewModelScope.launch {
-            val (bytes, count, limit) = withContext(Dispatchers.IO) {
-                Triple(cache.totalBytes(), cache.count(), cache.limitMb())
+            val stats = withContext(Dispatchers.IO) {
+                val nativeBytes = cache.totalBytes()
+                val nativeCount = cache.count()
+                val web = WebDxfCacheStore.stats(getApplication())
+                val tempBytes = WebDxfCacheStore.tempSourceBytes(getApplication())
+                CacheStats(
+                    nativeBytes = nativeBytes,
+                    nativeCount = nativeCount,
+                    webBytes = web.bytes,
+                    webCount = web.count,
+                    tempBytes = tempBytes,
+                    limitMb = cache.limitMb()
+                )
             }
-            cacheBytes = bytes
-            cacheCount = count
-            cacheLimitMb = limit
+            nativeCacheBytes = stats.nativeBytes
+            nativeCacheCount = stats.nativeCount
+            webCacheBytes = stats.webBytes
+            webCacheCount = stats.webCount
+            tempCacheBytes = stats.tempBytes
+            cacheBytes = stats.nativeBytes + stats.webBytes + stats.tempBytes
+            cacheCount = stats.nativeCount + stats.webCount
+            cacheLimitMb = stats.limitMb
         }
     }
 
@@ -141,7 +172,11 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearCache() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { cache.clear() }
+            withContext(Dispatchers.IO) {
+                cache.clear()
+                WebDxfCacheStore.clearAll(getApplication())
+                WebDxfCacheStore.clearTempSources(getApplication())
+            }
             refreshCache()
             message = "缓存已清理"
         }
@@ -152,6 +187,15 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun fileOf(file: LibraryFile) = store.fileOf(file)
+
+    private data class CacheStats(
+        val nativeBytes: Long,
+        val nativeCount: Int,
+        val webBytes: Long,
+        val webCount: Int,
+        val tempBytes: Long,
+        val limitMb: Int
+    )
 
     private fun buildMessage(outcome: Importer.Outcome): String {
         val parts = mutableListOf<String>()

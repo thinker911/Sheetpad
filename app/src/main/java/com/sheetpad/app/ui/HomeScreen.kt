@@ -378,6 +378,11 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
             SettingsSheet(
                 cacheBytes = vm.cacheBytes,
                 cacheCount = vm.cacheCount,
+                nativeCacheBytes = vm.nativeCacheBytes,
+                nativeCacheCount = vm.nativeCacheCount,
+                webCacheBytes = vm.webCacheBytes,
+                webCacheCount = vm.webCacheCount,
+                tempCacheBytes = vm.tempCacheBytes,
                 cacheLimitMb = vm.cacheLimitMb,
                 onSetLimit = { vm.updateCacheLimit(it) },
                 onClearCache = { vm.clearCache() },
@@ -784,6 +789,11 @@ private fun DialogButton(
 private fun SettingsSheet(
     cacheBytes: Long,
     cacheCount: Int,
+    nativeCacheBytes: Long,
+    nativeCacheCount: Int,
+    webCacheBytes: Long,
+    webCacheCount: Int,
+    tempCacheBytes: Long,
     cacheLimitMb: Int,
     onSetLimit: (Int) -> Unit,
     onClearCache: () -> Unit,
@@ -816,6 +826,11 @@ private fun SettingsSheet(
                 cacheBytes = cacheBytes,
                 cacheText = cacheText,
                 cacheCount = cacheCount,
+                nativeCacheBytes = nativeCacheBytes,
+                nativeCacheCount = nativeCacheCount,
+                webCacheBytes = webCacheBytes,
+                webCacheCount = webCacheCount,
+                tempCacheBytes = tempCacheBytes,
                 cacheLimitMb = cacheLimitMb,
                 onSetLimit = onSetLimit,
                 onClearCache = onClearCache,
@@ -936,6 +951,11 @@ private fun CacheSettingsScreen(
     cacheBytes: Long,
     cacheText: String,
     cacheCount: Int,
+    nativeCacheBytes: Long,
+    nativeCacheCount: Int,
+    webCacheBytes: Long,
+    webCacheCount: Int,
+    tempCacheBytes: Long,
     cacheLimitMb: Int,
     onSetLimit: (Int) -> Unit,
     onClearCache: () -> Unit,
@@ -943,6 +963,10 @@ private fun CacheSettingsScreen(
 ) {
     var editLimit by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    val hasCache = cacheBytes > 0L || cacheCount > 0
+    val nativeText = formatSize(nativeCacheBytes)
+    val webText = formatSize(webCacheBytes)
+    val tempText = formatSize(tempCacheBytes)
 
     Column(
         Modifier
@@ -989,9 +1013,9 @@ private fun CacheSettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("缓存上限", fontSize = 15.sp, color = Palette.text)
+                    Text("原生模型上限", fontSize = 15.sp, color = Palette.text)
                     Spacer(Modifier.height(3.dp))
-                    Text("超出后按最后打开时间清理", fontSize = 12.sp, color = Palette.sub)
+                    Text("超出后按最后打开时间清理；Web 转换缓存单独保留最近 20 份", fontSize = 12.sp, color = Palette.sub)
                 }
                 Text("$cacheLimitMb M", fontSize = 14.sp, color = Palette.accent)
             }
@@ -1009,20 +1033,26 @@ private fun CacheSettingsScreen(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("清理缓存", fontSize = 15.sp, color = Palette.text)
-                    Spacer(Modifier.height(3.dp))
-                    Text("当前占用 $cacheText · $cacheCount 张图纸", fontSize = 12.sp, color = Palette.sub)
+                    Spacer(Modifier.height(4.dp))
+                    Text("总占用 $cacheText · $cacheCount 份解析/转换缓存", fontSize = 12.sp, color = Palette.sub)
+                    Spacer(Modifier.height(2.dp))
+                    Text("原生模型 $nativeText · $nativeCacheCount 张", fontSize = 11.sp, color = Palette.sub)
+                    Text("Web 转换 $webText · $webCacheCount 张", fontSize = 11.sp, color = Palette.sub)
+                    if (tempCacheBytes > 0L) {
+                        Text("临时打开文件 $tempText", fontSize = 11.sp, color = Palette.sub)
+                    }
                 }
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(16.dp))
                         .background(Palette.accentSoft)
-                        .combinedClickable(enabled = cacheCount > 0) { confirmClear = true }
+                        .combinedClickable(enabled = hasCache) { confirmClear = true }
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
                     Text(
                         "清理",
                         fontSize = 12.5.sp,
-                        color = if (cacheCount > 0) Palette.accent else Palette.sub
+                        color = if (hasCache) Palette.accent else Palette.sub
                     )
                 }
             }
@@ -1038,8 +1068,13 @@ private fun CacheSettingsScreen(
         )
     }
     if (confirmClear) {
+        val detail = buildString {
+            append("将删除总占用 $cacheText 的缓存：原生模型 $nativeText、Web 转换 $webText")
+            if (tempCacheBytes > 0L) append("、临时文件 $tempText")
+            append("。下次打开需要重新解析或转换，图纸本身不会被删除。")
+        }
         CacheClearDialog(
-            text = "将删除 $cacheText 缓存（$cacheCount 张图纸），下次打开需要重新解析。图纸本身不会被删除。",
+            text = detail,
             onCancel = { confirmClear = false },
             onConfirm = { confirmClear = false; onClearCache() }
         )

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
@@ -133,11 +134,13 @@ class WebDwgShellActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_PATH = "path"
         private const val EXTRA_NAME = "name"
+        private const val EXTRA_FORCE_COMPAT_DWG = "forceCompatDwg"
 
-        fun intent(context: Context, file: File, name: String): Intent =
+        fun intent(context: Context, file: File, name: String, forceCompatDwg: Boolean = false): Intent =
             Intent(context, WebDwgShellActivity::class.java)
                 .putExtra(EXTRA_PATH, file.absolutePath)
                 .putExtra(EXTRA_NAME, name)
+                .putExtra(EXTRA_FORCE_COMPAT_DWG, forceCompatDwg)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -149,6 +152,10 @@ class WebDwgShellActivity : ComponentActivity() {
     private var displayName: String = "drawing.dwg"
     private var cacheKey: String? = null
     private var cacheWriterEnabled = false
+    private var cacheHit = false
+    private var forceCompatDwg = false
+    private var cacheFallbackUsed = false
+    private var loadStartedAt = 0L
     private var dxfCacheStore: WebDxfCacheStore? = null
 
     private var preparedFile by mutableStateOf<File?>(null)
@@ -168,6 +175,7 @@ class WebDwgShellActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra(EXTRA_PATH)
         val name = intent.getStringExtra(EXTRA_NAME) ?: "drawing.dwg"
+        forceCompatDwg = intent.getBooleanExtra(EXTRA_FORCE_COMPAT_DWG, false)
         if (path.isNullOrBlank()) {
             finish()
             return
@@ -273,17 +281,36 @@ class WebDwgShellActivity : ComponentActivity() {
                     preparedFile = prepared.file
                     cacheKey = prepared.key
                     cacheWriterEnabled = prepared.canWriteDxf
+                    cacheHit = !prepared.canWriteDxf
+                    loadStartedAt = SystemClock.elapsedRealtime()
+                    status = when {
+                        cacheHit -> "正在读取 Web 转换缓存…"
+                        forceCompatDwg -> "正在兼容转换 DWG…"
+                        else -> "正在读取图纸…"
+                    }
                     dxfCacheStore = WebDxfCacheStore(applicationContext, source) { message ->
-                        mainHandler.post { appendLog(message) }
+                        mainHandler.post {
+                            appendLog(message)
+                            if (message.startsWith("dxf cache saved")) {
+                                note = "Web 转换缓存已保存，下次可跳过 DWG 转换"
+                            }
+                        }
                     }
                     appendLog(
                         if (prepared.canWriteDxf) {
-                            "dwg source ready: ${prepared.file.length()} bytes"
+                            "dwg source ready: ${prepared.file.length()} bytes, compat=$forceCompatDwg"
                         } else {
                             "dxf cache hit: ${prepared.file.length()} bytes"
                         }
                     )
-                    attachWebView(holder, prepared.file, prepared.displayName, prepared.key, prepared.canWriteDxf)
+                    attachWebView(
+                        holder,
+                        prepared.file,
+                        prepared.displayName,
+                        prepared.key,
+                        prepared.canWriteDxf,
+                        forceCompatDwg
+                    )
                 }.onFailure { failure ->
                     error = "无法读取图纸文件：${failure.message ?: "文件不存在或没有读取权限"}"
                 }
@@ -296,7 +323,8 @@ class WebDwgShellActivity : ComponentActivity() {
         file: File,
         name: String,
         cacheKey: String,
-        cacheWriterEnabled: Boolean
+        cacheWriterEnabled: Boolean,
+        forceCompatDwg: Boolean
     ) {
         if (webView != null) return
         val web = createDwgCanvasWebView(
@@ -305,6 +333,7 @@ class WebDwgShellActivity : ComponentActivity() {
             displayName = name,
             cacheKey = cacheKey,
             cacheWriterEnabled = cacheWriterEnabled,
+            forceCompatDwg = forceCompatDwg,
             cacheStore = dxfCacheStore,
             onBridgeReady = {
                 bridgeReady = true
@@ -318,8 +347,25 @@ class WebDwgShellActivity : ComponentActivity() {
             onLog = ::appendLog,
             onError = { message ->
                 appendLog("error: $message")
-                error = message
-                readyCheck?.let(mainHandler::removeCallbacks)
+                val source = sourceFile
+                val key = cacheKey
+                if (cacheHit && !cacheFallbackUsed && source != null && key != null) {
+                    cacheFallbackUsed = true
+                    appendLog("cached dxf failed; invalidate and retry source dwg")
+                    WebDxfCacheStore.deleteKey(applicationContext, key)
+                    startActivity(
+                        intent(
+                            this@WebDwgShellActivity,
+                            source,
+                            displayName,
+                            forceCompatDwg = true
+                        )
+                    )
+                    finish()
+                } else {
+                    error = message
+                    readyCheck?.let(mainHandler::removeCallbacks)
+                }
             },
             onCreated = { created -> webView = created }
         )
@@ -399,7 +445,11 @@ class WebDwgShellActivity : ComponentActivity() {
             if (jsReady || entityCount > 0) {
                 onDocumentReady()
             } else {
-                status = "正在解析 DWG，大图可能需要数十秒…"
+                status = when {
+                    cacheHit -> "正在解析缓存 DXF 并构建画面…"
+                    forceCompatDwg -> "正在转换 DWG 并构建画面…"
+                    else -> "正在解析 DWG 并构建画面，大图可能需要数十秒…"
+                }
                 scheduleReadyCheck(1000)
             }
         }
@@ -413,8 +463,16 @@ class WebDwgShellActivity : ComponentActivity() {
         refreshLayers()
         refreshLayouts()
         refreshDiagnostics()
-        if (!cacheWriterEnabled) {
-            note = "已使用 Web 转换缓存；DXF 仍需解析"
+        val elapsedSeconds = if (loadStartedAt > 0L) {
+            (SystemClock.elapsedRealtime() - loadStartedAt) / 1000.0
+        } else {
+            0.0
+        }
+        val elapsedText = String.format(java.util.Locale.US, "%.1f", elapsedSeconds)
+        note = when {
+            cacheHit -> "Web 缓存命中，DXF 解析与首屏用时 ${elapsedText}s"
+            forceCompatDwg -> "DWG 兼容转换与首屏用时 ${elapsedText}s"
+            else -> "DWG 解析与首屏用时 ${elapsedText}s"
         }
         mainHandler.postDelayed({
             evalString("window.Sheetpad?.zoomFit?.()")
@@ -1326,6 +1384,7 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
                         displayName = dwg.name,
                         cacheKey = "",
                         cacheWriterEnabled = false,
+                        forceCompatDwg = false,
                         cacheStore = null,
                         onBridgeReady = {
                             bridgeReady = true
@@ -1512,6 +1571,7 @@ private const val WEB_CONVERSION_MAX_FILES = 20
 private const val WEB_CONVERSION_MAX_BYTES = 1024L * 1024L * 1024L
 private const val WEB_DXF_FILE_NAME = "converted.dxf"
 private const val WEB_META_FILE_NAME = "meta.json"
+private const val WEB_TEMP_DWG_DIR_NAME = "web-dwg"
 
 private data class PreparedWebFile(
     val file: File,
@@ -1581,7 +1641,7 @@ private fun findConvertedDxf(context: Context, source: File, key: String): File?
 }
 
 private fun copySourceToWebCache(context: Context, source: File, key: String): File {
-    val dir = File(context.cacheDir, "web-dwg").apply { mkdirs() }
+    val dir = File(context.cacheDir, WEB_TEMP_DWG_DIR_NAME).apply { mkdirs() }
     val target = File(dir, "$key.dwg")
     if (target.isFile && target.length() == source.length()) return target
 
@@ -1752,8 +1812,49 @@ internal class WebDxfCacheStore(
         }
     }
 
+    data class Stats(val bytes: Long, val count: Int)
+
     companion object {
         private val KEY_REGEX = Regex("[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+        fun stats(context: Context): Stats {
+            val root = webCacheRoot(context)
+            var bytes = 0L
+            var count = 0
+            root.listFiles { file -> file.isDirectory }?.forEach { dir ->
+                var hasDxf = false
+                dir.walkTopDown().filter { it.isFile }.forEach { file ->
+                    bytes += file.length()
+                    if (file.name == WEB_DXF_FILE_NAME) hasDxf = true
+                }
+                if (hasDxf) count++
+            }
+            return Stats(bytes, count)
+        }
+
+        fun clearAll(context: Context) {
+            runCatching {
+                webCacheRoot(context).listFiles()?.forEach { it.deleteRecursively() }
+            }
+        }
+
+        fun deleteKey(context: Context, key: String) {
+            if (!KEY_REGEX.matches(key)) return
+            runCatching { webCacheDir(context, key).deleteRecursively() }
+        }
+
+        fun tempSourceBytes(context: Context): Long {
+            val dir = File(context.cacheDir, WEB_TEMP_DWG_DIR_NAME)
+            if (!dir.isDirectory) return 0L
+            return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+
+        fun clearTempSources(context: Context) {
+            runCatching {
+                File(context.cacheDir, WEB_TEMP_DWG_DIR_NAME).listFiles()
+                    ?.forEach { it.deleteRecursively() }
+            }
+        }
 
         /**
          * 删除首页文件时按内容 SHA 清理 Web 缓存。
@@ -1798,6 +1899,7 @@ private fun createDwgCanvasWebView(
     displayName: String,
     cacheKey: String,
     cacheWriterEnabled: Boolean,
+    forceCompatDwg: Boolean,
     cacheStore: WebDxfCacheStore?,
     onBridgeReady: () -> Unit,
     onDocumentActivated: () -> Unit,
@@ -1918,12 +2020,13 @@ private fun createDwgCanvasWebView(
     val encodedName = URLEncoder.encode(displayName, "UTF-8")
     val encodedKey = URLEncoder.encode(cacheKey, "UTF-8")
     val writerFlag = if (cacheWriterEnabled) "1" else "0"
+    val compatFlag = if (forceCompatDwg) "1" else "0"
     val renderWorkerFlag =
         if (ViewerPrefs.webRenderWorkerExperimental(context)) "1" else "0"
     webView.loadUrl(
         "https://appassets.androidplatform.net/index.html" +
             "?embed=1&name=$encodedName&cacheKey=$encodedKey" +
-            "&cacheWriter=$writerFlag&renderWorker=$renderWorkerFlag"
+            "&cacheWriter=$writerFlag&compatDwg=$compatFlag&renderWorker=$renderWorkerFlag"
     )
     return webView
 }
