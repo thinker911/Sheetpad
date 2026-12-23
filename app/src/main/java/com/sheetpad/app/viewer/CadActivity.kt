@@ -136,6 +136,12 @@ class CadActivity : ComponentActivity() {
  * FrameLayout 全屏承载 WebView，Compose 只做透明悬浮层，不用 AndroidView 包 WebView。
  * 解析期间不做 30 秒假就绪，避免把“仍在解析/桥未回调”显示成空白画布。
  */
+/**
+ * ACEX 只读运行时总开关。
+ * 真机反馈：命中 ACEX 包后画布空白、且首屏不再出图；关掉后走原 DWG/DXF 链路。
+ */
+private const val ACEX_ENABLED = false
+
 class WebDwgShellActivity : ComponentActivity() {
 
     companion object {
@@ -342,7 +348,9 @@ class WebDwgShellActivity : ComponentActivity() {
         forceCompatDwg: Boolean
     ) {
         if (webView != null) return
-        val acexPackage = if (WebAcexStore.has(applicationContext, cacheKey)) {
+        // v1.1.5：ACEX 只读运行时在真机上"第二次打开不出图"，先整体关掉回到已知可用的
+        // DWG/DXF 路径。包文件与写入逻辑都保留，等真机验证过首帧再打开。
+        val acexPackage = if (ACEX_ENABLED && WebAcexStore.has(applicationContext, cacheKey)) {
             appendLog("acex cache hit")
             WebAcexStore.dir(applicationContext, cacheKey)
         } else {
@@ -645,11 +653,14 @@ class WebDwgShellActivity : ComponentActivity() {
                 evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
             }, 60000)
             // v1.1.3：同时排一次 ACEX 显示包导出（前端还会等 10s 无手势）。
-            // 成功后下次打开直接跑只读运行时，不再解析 DWG/DXF、不再重建几何。
-            mainHandler.postDelayed({
-                appendLog("acex export scheduled")
-                evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(key)})")
-            }, 90000)
+            // v1.1.5：ACEX 在真机上不可用（第二次打开空白），导出也一并停掉，
+            // 免得每次打开都在后台白跑一分钟还拖慢前台手势。
+            if (ACEX_ENABLED) {
+                mainHandler.postDelayed({
+                    appendLog("acex export scheduled")
+                    evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(key)})")
+                }, 90000)
+            }
         }
     }
 
