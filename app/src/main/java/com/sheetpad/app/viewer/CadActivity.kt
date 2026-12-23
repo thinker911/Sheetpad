@@ -1448,6 +1448,11 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
         Log.i("SheetpadWeb", line)
     }
 
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        webCacheNotice = { message -> appendLog("$message") }
+        onDispose { webCacheNotice = null }
+    }
+
     fun evalString(script: String, onValue: (String?) -> Unit = {}) {
         val web = webRef.value ?: return
         web.evaluateJavascript(script) { raw -> onValue(decodeJsString(raw)) }
@@ -1760,10 +1765,21 @@ private fun WebDwgErrorPane(
     }
 }
 
+/** 缓存层给上层抛的可读提示（诊断面板能看见）。 */
+private var webCacheNotice: ((String) -> Unit)? = null
+
 private const val WEB_CONVERSION_SCHEMA = "mlight-dxf-v3"
 private const val WEB_CONVERSION_PARSER_VERSION = "libredwg-web-0.8.9"
 private const val WEB_CONVERSION_MAX_FILES = 20
 private const val WEB_CONVERSION_MAX_BYTES = 1024L * 1024L * 1024L
+/**
+ * v1.1.6：DXF 缓存可用上限。
+ *
+ * 20MB 施工图 dxfOut() 出来是 114,705,476 字符（约 114MB），把这份 DXF 喂回页面会直接把渲染进程
+ * 打崩（本地 headless 复现：Target page, context or browser has been closed），真机表现就是
+ * 「第二次打开不显示图纸」。超过这个上限的转换结果一律不写、不读，退回直接解析 DWG。
+ */
+private const val WEB_CONVERSION_USABLE_DXF_BYTES = 24L * 1024L * 1024L
 private const val WEB_DXF_FILE_NAME = "converted.dxf"
 private const val WEB_META_FILE_NAME = "meta.json"
 private const val FRAME_FILE_NAME = "first-frame.jpg"
@@ -1856,6 +1872,15 @@ private fun findConvertedDxf(context: Context, source: File, key: String): File?
     val metaFile = File(dir, WEB_META_FILE_NAME)
     val dxfFile = File(dir, WEB_DXF_FILE_NAME)
     if (!metaFile.isFile || !dxfFile.isFile || dxfFile.length() < 64L) return null
+    if (dxfFile.length() > WEB_CONVERSION_USABLE_DXF_BYTES) {
+        val megabytes = dxfFile.length() / (1024 * 1024)
+        webCacheNotice?.invoke(
+            "web 缓存 DXF 过大（${megabytes}MB > ${WEB_CONVERSION_USABLE_DXF_BYTES / (1024 * 1024)}MB），已丢弃并改走 DWG 解析"
+        )
+        runCatching { dir.deleteRecursively() }
+        Log.w("SheetpadCache", "drop oversized dxf: ${dxfFile.length()} bytes")
+        return null
+    }
     val metadata = runCatching { JSONObject(metaFile.readText()) }.getOrNull() ?: return null
     val (_, expectedMtime, expectedSha) = sourceFingerprint(source)
     val mtimeValid = expectedMtime < 0L || metadata.optLong("sourceMtime") == expectedMtime
@@ -1919,6 +1944,7 @@ internal class WebDxfCacheStore(
     private var tempFile: File? = null
     private var nextIndex = 0
     private var charCount = 0L
+    private var writtenBytes = 0L
     private var activeDir: File? = null
 
     fun begin(key: String, expectedChars: Long) = synchronized(lock) {
@@ -1928,6 +1954,11 @@ internal class WebDxfCacheStore(
         activeDir = dir
         val usable = dir.usableSpace
         val estimatedBytes = if (expectedChars > 0L) expectedChars * 3L else 0L
+        if (expectedChars > 0L &&
+            expectedChars * 3L > WEB_CONVERSION_USABLE_DXF_BYTES * 2L
+        ) {
+            throw IllegalStateException("转换结果过大，跳过 DXF 缓存")
+        }
         if (usable < 300L * 1024L * 1024L ||
             (estimatedBytes > 0L && estimatedBytes + 100L * 1024L * 1024L > usable)
         ) {
@@ -1939,16 +1970,24 @@ internal class WebDxfCacheStore(
         output = FileOutputStream(tmp)
         nextIndex = 0
         charCount = 0L
+        writtenBytes = 0L
     }
 
     fun append(key: String, index: Int, chunk: String) = synchronized(lock) {
-        val stream = output ?: throw IllegalStateException("cache stream not open")
+        // 超上限被丢弃后，剩余分块直接静默丢弃，不向上抛错刷日志。
+        val stream = output ?: return@synchronized
         if (key != activeKey || index != nextIndex) {
             throw IllegalStateException("cache chunk sequence mismatch: $index != $nextIndex")
         }
-        stream.write(chunk.toByteArray(Charsets.UTF_8))
+        val bytes = chunk.toByteArray(Charsets.UTF_8)
+        stream.write(bytes)
         nextIndex++
+        writtenBytes += bytes.size.toLong()
         charCount += chunk.length.toLong()
+        if (writtenBytes > WEB_CONVERSION_USABLE_DXF_BYTES) {
+            closeLocked(deleteTemp = true)
+            onEvent("dxf cache dropped: 超过 ${WEB_CONVERSION_USABLE_DXF_BYTES / (1024 * 1024)}MB 上限")
+        }
     }
 
     fun finish(key: String, entities: Int, layouts: Int, reportedChars: Long): Boolean = synchronized(lock) {
