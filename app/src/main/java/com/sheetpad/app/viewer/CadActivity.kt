@@ -3,12 +3,18 @@ package com.sheetpad.app.viewer
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.PixelCopy
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.ConsoleMessage
@@ -87,6 +93,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -158,6 +165,10 @@ class WebDwgShellActivity : ComponentActivity() {
     private var loadStartedAt = 0L
     private var lastWebPhase = ""
     private var dxfCacheStore: WebDxfCacheStore? = null
+
+    /** 首帧快照（v1.1.0）：上次渲染画面先顶上屏，真场景建好后再淡出。 */
+    private var snapshotView: ImageView? = null
+    private var snapshotCaptureRequested = false
 
     private var preparedFile by mutableStateOf<File?>(null)
     private var ready by mutableStateOf(false)
@@ -312,6 +323,7 @@ class WebDwgShellActivity : ComponentActivity() {
                         prepared.canWriteDxf,
                         forceCompatDwg
                     )
+                    showFirstFrameSnapshot(holder, prepared.key)
                 }.onFailure { failure ->
                     error = "无法读取图纸文件：${failure.message ?: "文件不存在或没有读取权限"}"
                 }
@@ -365,10 +377,12 @@ class WebDwgShellActivity : ComponentActivity() {
                     finish()
                 } else {
                     error = message
+                    hideFirstFrameSnapshot()
                     readyCheck?.let(mainHandler::removeCallbacks)
                 }
             },
-            onCreated = { created -> webView = created }
+            onCreated = { created -> webView = created },
+            onFirstFrame = { scheduleSnapshotCapture() }
         )
         holder.addView(
             web,
@@ -377,6 +391,106 @@ class WebDwgShellActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+    }
+
+    /**
+     * v1.1.0 首帧快照：上次渲染画面直接铺在 WebView 之上，等真场景首屏就绪再淡出。
+     * 只做“感知秒开”，不影响任何解析与渲染逻辑；没有快照时行为与之前完全一致。
+     *
+     * 只截画布中段：顶栏/底部工具条会随截图一起被烤进图片，
+     * 所以上下按 chrome 高度留空，和原生浮层位置对齐。
+     */
+    private fun showFirstFrameSnapshot(holder: FrameLayout, key: String) {
+        if (snapshotView != null) return
+        val bytes = WebDxfCacheStore.readFrame(applicationContext, key) ?: return
+        val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: return
+        val view = ImageView(this).apply {
+            setImageBitmap(bitmap)
+            scaleType = ImageView.ScaleType.FIT_XY
+            setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
+            isClickable = false
+            isFocusable = false
+            contentDescription = null
+        }
+        val density = resources.displayMetrics.density
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ).apply {
+            topMargin = (SNAPSHOT_INSET_TOP_DP * density).toInt()
+            bottomMargin = (SNAPSHOT_INSET_BOTTOM_DP * density).toInt()
+        }
+        holder.addView(view, params)
+        snapshotView = view
+        if (cacheHit) status = "已显示上次画面，正在解析 Web 缓存 DXF…"
+        appendLog("first frame snapshot restored: ${bytes.size} bytes")
+    }
+
+    private fun hideFirstFrameSnapshot() {
+        val view = snapshotView ?: return
+        snapshotView = null
+        view.animate().alpha(0f).setDuration(240).withEndAction {
+            (view.parent as? ViewGroup)?.removeView(view)
+        }.start()
+    }
+
+    private fun scheduleSnapshotCapture() {
+        if (snapshotCaptureRequested) return
+        snapshotCaptureRequested = true
+        // 首帧回调紧跟一帧渲染，多等 600ms 让管线把线框彻底画完再截图。
+        mainHandler.postDelayed({ captureSnapshot() }, 600)
+    }
+
+    private fun captureSnapshot() {
+        val web = webView ?: return
+        val key = cacheKey ?: return
+        val width = web.width
+        val height = web.height
+        if (width <= 0 || height <= 0) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val density = resources.displayMetrics.density
+        val insetTop = (SNAPSHOT_INSET_TOP_DP * density).toInt()
+        val insetBottom = (SNAPSHOT_INSET_BOTTOM_DP * density).toInt()
+        val shotHeight = height - insetTop - insetBottom
+        if (shotHeight <= 0) return
+        val bitmap = runCatching {
+            Bitmap.createBitmap(width, shotHeight, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return
+        val location = IntArray(2)
+        web.getLocationInWindow(location)
+        val rect = Rect(
+            location[0],
+            location[1] + insetTop,
+            location[0] + width,
+            location[1] + insetTop + shotHeight
+        )
+        val window = window ?: return
+        runCatching {
+            PixelCopy.request(window, rect, bitmap, { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    val scaled = runCatching {
+                        Bitmap.createScaledBitmap(bitmap, width / 2, shotHeight / 2, true)
+                    }.getOrNull()
+                    val output = scaled ?: bitmap
+                    val bytes = runCatching {
+                        ByteArrayOutputStream().use { stream ->
+                            output.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                            stream.toByteArray()
+                        }
+                    }.getOrNull()
+                    if (bytes != null && WebDxfCacheStore.writeFrame(applicationContext, key, bytes)) {
+                        appendLog("first frame snapshot saved: ${bytes.size} bytes")
+                    }
+                    if (scaled != null && scaled !== bitmap) scaled.recycle()
+                } else {
+                    appendLog("first frame snapshot skipped: result=$result")
+                }
+                bitmap.recycle()
+            }, mainHandler)
+        }.onFailure { failure ->
+            bitmap.recycle()
+            appendLog("first frame snapshot failed: ${failure.message}")
+        }
     }
 
     private fun appendLog(message: String) {
@@ -490,6 +604,7 @@ class WebDwgShellActivity : ComponentActivity() {
     private fun onDocumentReady(state: JSONObject? = null) {
         if (ready) return
         ready = true
+        hideFirstFrameSnapshot()
         status = ""
         appendLog("drawable first frame ready: $state")
         refreshLayers()
@@ -1444,7 +1559,8 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
                             appendLog("error: $message")
                             error = message
                         },
-                        onCreated = { web -> webRef.value = web }
+                        onCreated = { web -> webRef.value = web },
+                        onFirstFrame = { }
                     )
                 }
             )
@@ -1613,6 +1729,10 @@ private const val WEB_CONVERSION_MAX_FILES = 20
 private const val WEB_CONVERSION_MAX_BYTES = 1024L * 1024L * 1024L
 private const val WEB_DXF_FILE_NAME = "converted.dxf"
 private const val WEB_META_FILE_NAME = "meta.json"
+private const val FRAME_FILE_NAME = "first-frame.jpg"
+/** 首帧快照上下留空：顶栏返回/齿轮、底部三工具浮层在截图里会重影，按 chrome 高度裁掉。 */
+private const val SNAPSHOT_INSET_TOP_DP = 96f
+private const val SNAPSHOT_INSET_BOTTOM_DP = 120f
 private const val WEB_TEMP_DWG_DIR_NAME = "web-dwg"
 
 private data class PreparedWebFile(
@@ -1885,6 +2005,33 @@ internal class WebDxfCacheStore(
             runCatching { webCacheDir(context, key).deleteRecursively() }
         }
 
+        /**
+         * v1.1.0 首帧快照：和 converted.dxf 放在同一个缓存目录，
+         * 直接复用 LRU、清理缓存页与删除源文件的连带清理。
+         */
+        fun readFrame(context: Context, key: String): ByteArray? {
+            if (!KEY_REGEX.matches(key)) return null
+            val file = File(webCacheDir(context, key), FRAME_FILE_NAME)
+            if (!file.isFile || file.length() <= 0L) return null
+            return runCatching { file.readBytes() }.getOrNull()
+        }
+
+        fun writeFrame(context: Context, key: String, bytes: ByteArray): Boolean {
+            if (!KEY_REGEX.matches(key) || bytes.isEmpty()) return false
+            return runCatching {
+                val dir = webCacheDir(context, key).apply { mkdirs() }
+                val temp = File(dir, "$FRAME_FILE_NAME.part")
+                temp.writeBytes(bytes)
+                val target = File(dir, FRAME_FILE_NAME)
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    temp.delete()
+                }
+                true
+            }.getOrDefault(false)
+        }
+
         fun tempSourceBytes(context: Context): Long {
             val dir = File(context.cacheDir, WEB_TEMP_DWG_DIR_NAME)
             if (!dir.isDirectory) return 0L
@@ -1947,7 +2094,8 @@ private fun createDwgCanvasWebView(
     onDocumentActivated: () -> Unit,
     onLog: (String) -> Unit,
     onError: (String) -> Unit,
-    onCreated: (WebView) -> Unit
+    onCreated: (WebView) -> Unit,
+    onFirstFrame: () -> Unit
 ): WebView {
     val webView = WebView(context)
     webView.setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
@@ -1981,6 +2129,12 @@ private fun createDwgCanvasWebView(
         @JavascriptInterface
         fun onDocumentActivated() {
             webView.post(onDocumentActivated)
+        }
+
+        /** v1.1.0：首屏真的画出来了，交给原生截一张快照，下次打开先顶上屏。 */
+        @JavascriptInterface
+        fun onFirstFrameReady() {
+            webView.post(onFirstFrame)
         }
 
         @JavascriptInterface
