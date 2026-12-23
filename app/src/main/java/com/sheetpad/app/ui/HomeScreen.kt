@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -72,6 +73,7 @@ import com.sheetpad.app.BuildConfig
 import com.sheetpad.app.R
 import com.sheetpad.app.data.FileKinds
 import com.sheetpad.app.data.LibraryFile
+import com.sheetpad.app.data.ViewerPrefs
 import com.sheetpad.app.data.label
 import kotlinx.coroutines.delay
 
@@ -350,7 +352,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 title = "关于阅图",
                 lines = listOf(
                     "版本 ${BuildConfig.VERSION_NAME}",
-                    "离线看图纸：DWG / DXF 走 LibreDWG，PDF 走系统引擎",
+                    "离线看图纸：DXF 与标准 DWG 走原生内核，复杂 DWG 可走 mlightcad，PDF 走系统引擎",
                     "github.com/thinker911/Sheetpad"
                 ),
                 onDismiss = { showAbout = false }
@@ -363,6 +365,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 lines = listOf(
                     "阅图：GPL-3.0",
                     "LibreDWG 0.13.3（GNU GPLv3）",
+                    "mlightcad / three.js（MIT）",
                     "androidx / Compose（Apache-2.0）"
                 ),
                 onDismiss = { showLicenses = false }
@@ -749,6 +752,7 @@ private fun SettingsSheet(
     onLicenses: () -> Unit
 ) {
     var showCache by remember { mutableStateOf(false) }
+    var showViewer by remember { mutableStateOf(false) }
     val cacheText = formatSize(cacheBytes)
 
     Dialog(
@@ -777,6 +781,8 @@ private fun SettingsSheet(
                 onClearCache = onClearCache,
                 onBack = { showCache = false }
             )
+        } else if (showViewer) {
+            ViewerSettingsScreen(onBack = { showViewer = false })
         } else {
             Box(
                 Modifier
@@ -821,6 +827,20 @@ private fun SettingsSheet(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("缓存设置", fontSize = 15.sp, color = Palette.text)
+                        ChevronRight(color = Palette.sub)
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .combinedClickable(onClick = { showViewer = true })
+                            .padding(start = 12.dp, end = 10.dp, top = 13.dp, bottom = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("查看设置", fontSize = 15.sp, color = Palette.text)
                         ChevronRight(color = Palette.sub)
                     }
 
@@ -983,6 +1003,110 @@ private fun CacheSettingsScreen(
             onCancel = { confirmClear = false },
             onConfirm = { confirmClear = false; onClearCache() }
         )
+    }
+}
+
+/**
+ * v1.0.35：DWG 查看引擎选择。
+ * Web 内核用于天正代理对象/复杂块参照图纸；原生内核保留给标准 DWG 与全部 DXF。
+ */
+@Composable
+private fun ViewerSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var engine by remember { mutableStateOf(ViewerPrefs.dwgEngine(context)) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Palette.bg)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(56.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CircleButton(onClick = onBack) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_back),
+                    contentDescription = "返回",
+                    tint = Palette.accent,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Text("查看设置", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+        }
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .navigationBarsPadding()
+        ) {
+            ViewerEngineCard(
+                title = "Web 内核",
+                desc = "复杂天正图纸、布局切换与测量",
+                selected = engine == ViewerPrefs.ENGINE_WEB,
+                onClick = {
+                    ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
+                    engine = ViewerPrefs.ENGINE_WEB
+                }
+            )
+            Spacer(Modifier.height(10.dp))
+            ViewerEngineCard(
+                title = "原生内核",
+                desc = "标准 DWG 打开更快，DXF 始终使用该内核",
+                selected = engine == ViewerPrefs.ENGINE_NATIVE,
+                onClick = {
+                    ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_NATIVE)
+                    engine = ViewerPrefs.ENGINE_NATIVE
+                }
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "切换后重新打开图纸生效。",
+                fontSize = 12.sp,
+                color = Palette.sub,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun ViewerEngineCard(
+    title: String,
+    desc: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.card)
+            .border(
+                BorderStroke(1.dp, if (selected) Palette.accent else Palette.line),
+                RoundedCornerShape(12.dp)
+            )
+            .combinedClickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, color = Palette.text)
+            Spacer(Modifier.height(3.dp))
+            Text(desc, fontSize = 12.sp, color = Palette.sub)
+        }
+        if (selected) {
+            Text("当前", fontSize = 12.5.sp, color = Palette.accent)
+        }
     }
 }
 
