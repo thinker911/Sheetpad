@@ -5,9 +5,10 @@
     真正的病灶是那条 divider_line：宽 match_parent、直角，两端顶出 12dp 圆角之外，
     所以圆角左右各露出一小截线头 —— 那条已经在 v1.0.27 删掉，外框描边照旧四边。
     v1.0.19 改法 C：白玻璃 + 天青 52% 描边，与顶栏浮钮同源。
+    v1.1.11：底色提到白 98%（sp_glass_panel_98），只服务搜索/批注二级界面。
 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/sp_glass_panel" />
+    <solid android:color="@color/sp_glass_panel_98" />
     <stroke android:width="1dp" android:color="@color/sp_glass_edge" />
     <corners android:radius="12dp" />
 </shape>

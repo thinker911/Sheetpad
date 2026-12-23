@@ -53,6 +53,11 @@
         退出弹窗与页码胶囊继续用上面的 78%（浮在画面上的轻量提示，保持通透）。
     -->
     <color name="sp_glass_panel">#F2FFFFFF</color>
+    <!--
+        v1.1.11：搜索/批注二级界面（两个 panel container 独占 bg_annotation_menu_frame）单独提一档白 98% #FAFFFFFF。
+        只改这两个界面，一级 ⋯ 菜单、退出弹窗、页码胶囊仍用上面的 95% / 78%。
+    -->
+    <color name="sp_glass_panel_98">#FAFFFFFF</color>
     <!-- 白底上白 12% 的描边看不见，分格细边翻成黑 12% -->
     <color name="sp_glass_line">#1E0A0E12</color>
     <color name="sp_text_on_glass">#0D1318</color>
