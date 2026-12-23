@@ -165,6 +165,7 @@ class WebDwgShellActivity : ComponentActivity() {
     private var loadStartedAt = 0L
     private var lastWebPhase = ""
     private var dxfCacheStore: WebDxfCacheStore? = null
+    private var acexMode = false
 
     /** 首帧快照（v1.1.0）：上次渲染画面先顶上屏，真场景建好后再淡出。 */
     private var snapshotView: ImageView? = null
@@ -225,6 +226,7 @@ class WebDwgShellActivity : ComponentActivity() {
                             )
                         },
                         onPanelLayout = { panel = if (panel == 2) 0 else 2 },
+                        acexMode = acexMode,
                         onClearMeasure = {
                             measure = false
                             evalString("window.Sheetpad?.clearMeasure?.()")
@@ -340,6 +342,13 @@ class WebDwgShellActivity : ComponentActivity() {
         forceCompatDwg: Boolean
     ) {
         if (webView != null) return
+        val acexPackage = if (WebAcexStore.has(applicationContext, cacheKey)) {
+            appendLog("acex cache hit")
+            WebAcexStore.dir(applicationContext, cacheKey)
+        } else {
+            null
+        }
+        acexMode = acexPackage != null
         val web = createDwgCanvasWebView(
             context = this,
             file = file,
@@ -382,7 +391,8 @@ class WebDwgShellActivity : ComponentActivity() {
                 }
             },
             onCreated = { created -> webView = created },
-            onFirstFrame = { scheduleSnapshotCapture() }
+            onFirstFrame = { if (!acexMode) scheduleSnapshotCapture() },
+            acexDir = acexPackage
         )
         holder.addView(
             web,
@@ -616,6 +626,10 @@ class WebDwgShellActivity : ComponentActivity() {
             0.0
         }
         val elapsedText = String.format(java.util.Locale.US, "%.1f", elapsedSeconds)
+        if (acexMode) {
+            note = "ACEX 预渲染缓存，首帧用时 ${elapsedText}s"
+            return
+        }
         note = when {
             cacheHit -> "Web 缓存命中，图形构建与首帧用时 ${elapsedText}s"
             forceCompatDwg -> "DWG 兼容转换、图形构建与首帧用时 ${elapsedText}s"
@@ -630,6 +644,12 @@ class WebDwgShellActivity : ComponentActivity() {
                 appendLog("dxf cache export scheduled")
                 evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
             }, 60000)
+            // v1.1.3：同时排一次 ACEX 显示包导出（前端还会等 10s 无手势）。
+            // 成功后下次打开直接跑只读运行时，不再解析 DWG/DXF、不再重建几何。
+            mainHandler.postDelayed({
+                appendLog("acex export scheduled")
+                evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(key)})")
+            }, 90000)
         }
     }
 
@@ -677,7 +697,8 @@ private fun WebDwgShellOverlay(
     onToggleLayer: (String, Boolean) -> Unit,
     onPickLayer: (String) -> Unit,
     onPickLayout: (String) -> Unit,
-    onUseNative: () -> Unit
+    onUseNative: () -> Unit,
+    acexMode: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     var localNote by remember { mutableStateOf(note) }
@@ -788,7 +809,9 @@ private fun WebDwgShellOverlay(
             }
         }
 
-        if (ready && error == null) {
+        // ACEX 只读运行时自带底部工具条（缩放/测量/审阅/图层/布局），
+        // 这里不再叠一层原生工具，免得两套按钮上下堆着、而且原生按钮走不通它的桥。
+        if (ready && error == null && !acexMode) {
             CadTools(
                 layerCount = layers.size,
                 measure = measure,
@@ -1737,6 +1760,36 @@ private const val FRAME_FILE_NAME = "first-frame.jpg"
 private const val SNAPSHOT_INSET_TOP_DP = 96f
 private const val SNAPSHOT_INSET_BOTTOM_DP = 120f
 private const val WEB_TEMP_DWG_DIR_NAME = "web-dwg"
+private const val ACEX_DIR_NAME = "web-acex"
+private const val ACEX_VIEWER_FILE = "viewer.html"
+private const val ACEX_MANIFEST_FILE = "drawing.acex.json"
+/** 包结构/内核算子变化时改这个值，旧包自动失效，回到 DWG 链路重新生成。 */
+private const val ACEX_PACKAGE_SCHEMA = "acex-view-1"
+
+/**
+ * ACEX 只读运行时没有我们的 Sheetpad 桥。原生只关心"能不能看了"，
+ * 这里补一个最小壳：状态立刻返回 drawable，导出类调用直接拒绝。
+ */
+private val ACEX_BRIDGE_STUB = """
+(function () {
+  if (window.Sheetpad && window.Sheetpad.__acexStub) return;
+  window.Sheetpad = {
+    __acexStub: true,
+    isReady: function () { return true; },
+    getOpenState: function () {
+      return JSON.stringify({
+        ready: true, drawable: true, entities: 1, activeEntities: 1, modelEntities: 1,
+        space: '', spaceKind: '', extentsReady: true, activated: true, fileHanded: true,
+        processing: false, converting: false, phase: 'ready', elapsedMs: 0,
+        renderScale: 1, gestureFps: 0, frameMs: 0, frameMax: 0, acexState: 'cached'
+      });
+    },
+    exportAcexPackage: function () { return JSON.stringify({ ok: true, reason: 'cached' }); },
+    exportDxfCache: function () { return JSON.stringify({ ok: false, reason: 'acex-cache' }); },
+    getLayers: function () { return JSON.stringify({ current: '', layers: [] }); }
+  };
+})();
+""".trimIndent()
 
 private data class PreparedWebFile(
     val file: File,
@@ -2085,6 +2138,159 @@ private fun decodeJsString(raw: String?): String? {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
+/**
+ * v1.1.3：把前端导出的 ACEX 显示包（manifest + gzip 几何分块 + 只读 viewer.html）
+ * 落到 filesDir/web-acex/<key>/。先写 <key>.part，整套写完再改名，
+ * 中途失败不会留下"看着有包、其实不全"的缓存。
+ *
+ * 字节走 Latin-1 直通（charCode 0–255），Kotlin 侧用 ISO-8859-1 还原，
+ * 比 base64 少三分之一体积，也没有分块 padding 拼接问题。
+ */
+internal class WebAcexWriter(context: Context, key: String) {
+    private val appContext = context.applicationContext
+    private val keySafe = key
+    private val root = File(appContext.filesDir, ACEX_DIR_NAME)
+    private val lock = Any()
+    private var partDir: File? = null
+    private var currentPath: String? = null
+    private var currentStream: FileOutputStream? = null
+    private var bytesWritten = 0L
+    private var fileCount = 0
+
+    fun begin(expectedFiles: Int) = synchronized(lock) {
+        require(ACEX_KEY_REGEX.matches(keySafe)) { "invalid acex key" }
+        root.mkdirs()
+        val part = File(root, "$keySafe.part")
+        part.deleteRecursively()
+        if (!part.mkdirs()) throw IllegalStateException("无法创建 ACEX 缓存目录")
+        val usable = part.usableSpace
+        if (usable < 200L * 1024L * 1024L) {
+            part.deleteRecursively()
+            throw IllegalStateException("存储空间不足，未写入 ACEX 缓存")
+        }
+        partDir = part
+        bytesWritten = 0L
+        fileCount = 0
+    }
+
+    fun fileBegin(relativePath: String?, byteLength: Long) = synchronized(lock) {
+        val part = partDir ?: return@synchronized
+        val safe = sanitize(relativePath) ?: return@synchronized
+        val target = File(part, safe)
+        target.parentFile?.mkdirs()
+        currentStream?.close()
+        currentStream = FileOutputStream(target)
+        currentPath = safe
+        if (byteLength > 0) bytesWritten += byteLength
+    }
+
+    fun fileChunk(relativePath: String?, chunk: String) = synchronized(lock) {
+        val stream = currentStream ?: return@synchronized
+        if (sanitize(relativePath) != currentPath) return@synchronized
+        stream.write(chunk.toByteArray(Charsets.ISO_8859_1))
+    }
+
+    fun fileEnd(relativePath: String?) = synchronized(lock) {
+        if (sanitize(relativePath) != currentPath) return@synchronized
+        currentStream?.flush()
+        currentStream?.close()
+        currentStream = null
+        currentPath = null
+        fileCount++
+    }
+
+    fun finish(key: String?, files: Int): Boolean = synchronized(lock) {
+        if (key != keySafe) return@synchronized false
+        val part = partDir ?: return@synchronized false
+        currentStream?.close()
+        currentStream = null
+        currentPath = null
+        val html = File(part, ACEX_VIEWER_FILE)
+        val manifest = File(part, ACEX_MANIFEST_FILE)
+        if (!html.isFile || html.length() <= 0L || !manifest.isFile) {
+            part.deleteRecursively()
+            partDir = null
+            return@synchronized false
+        }
+        WebAcexStore.trimToBudget(appContext, 1_400L * 1024L * 1024L)
+        runCatching {
+            val meta = JSONObject().apply {
+                put("format", "acex-package")
+                put("schema", ACEX_PACKAGE_SCHEMA)
+                put("files", if (files > 0) files else fileCount)
+                put("bytes", bytesWritten)
+                put("createdAt", System.currentTimeMillis())
+            }
+            File(part, "sheetpad-acex.json").writeText(meta.toString(), Charsets.UTF_8)
+        }
+        val target = File(root, keySafe)
+        target.deleteRecursively()
+        val renamed = part.renameTo(target)
+        if (!renamed) {
+            part.copyRecursively(target, overwrite = true)
+            part.deleteRecursively()
+        }
+        partDir = null
+        true
+    }
+
+    fun abort(reason: String?) = synchronized(lock) {
+        currentStream?.runCatching { close() }
+        currentStream = null
+        currentPath = null
+        partDir?.deleteRecursively()
+        partDir = null
+    }
+
+    private fun sanitize(path: String?): String? {
+        if (path.isNullOrBlank()) return null
+        val cleaned = path.replace('\\', '/').trimStart('/')
+        if (cleaned.isEmpty() || cleaned.contains("..")) return null
+        if (!ACEX_PATH_REGEX.matches(cleaned)) return null
+        return cleaned
+    }
+}
+
+private val ACEX_PATH_REGEX = Regex("^[A-Za-z0-9_./-]+$")
+private val ACEX_KEY_REGEX = Regex("[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+internal object WebAcexStore {
+    fun dir(context: Context, key: String): File = File(File(context.filesDir, ACEX_DIR_NAME), key)
+
+    fun has(context: Context, key: String): Boolean {
+        if (!ACEX_KEY_REGEX.matches(key)) return false
+        val dir = dir(context, key)
+        val html = File(dir, ACEX_VIEWER_FILE)
+        val manifest = File(dir, ACEX_MANIFEST_FILE)
+        if (!(html.isFile && html.length() > 0L && manifest.isFile && manifest.length() > 0L)) return false
+        val schema = runCatching {
+            JSONObject(File(dir, "sheetpad-acex.json").readText()).optString("schema")
+        }.getOrDefault("")
+        return schema == ACEX_PACKAGE_SCHEMA
+    }
+
+    /** 包很占地方（大图十几 MB 起），超出预算按最近使用时间从旧到新删。 */
+    fun trimToBudget(context: Context, maxBytes: Long = 1_500L * 1024L * 1024L) {
+        val root = File(context.filesDir, ACEX_DIR_NAME)
+        val dirs = root.listFiles()?.filter { it.isDirectory } ?: return
+        var total = dirs.sumOf { folderSize(it) }
+        if (total <= maxBytes) return
+        dirs.sortedBy { it.lastModified() }.forEach { dir ->
+            if (total <= maxBytes) return@forEach
+            val size = folderSize(dir)
+            dir.deleteRecursively()
+            total -= size
+        }
+    }
+
+    private fun folderSize(dir: File): Long =
+        dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    fun delete(context: Context, key: String) {
+        dir(context, key).deleteRecursively()
+    }
+}
+
 private fun createDwgCanvasWebView(
     context: Context,
     file: File,
@@ -2098,11 +2304,14 @@ private fun createDwgCanvasWebView(
     onLog: (String) -> Unit,
     onError: (String) -> Unit,
     onCreated: (WebView) -> Unit,
-    onFirstFrame: () -> Unit
+    onFirstFrame: () -> Unit,
+    acexDir: File? = null
 ): WebView {
+    val acexMode = acexDir != null
     val webView = WebView(context)
     webView.setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
     onCreated(webView)
+    var acexWriter: WebAcexWriter? = null
 
     webView.setLayerType(WebView.LAYER_TYPE_HARDWARE, null)
     webView.settings.apply {
@@ -2170,13 +2379,82 @@ private fun createDwgCanvasWebView(
         }
 
         @JavascriptInterface
+        fun acexBegin(key: String?, fileCount: Int) {
+            if (acexMode || !cacheWriterEnabled || key != cacheKey) return
+            acexWriter?.abort("restart")
+            acexWriter = WebAcexWriter(context, key).also { it.begin(fileCount) }
+        }
+
+        @JavascriptInterface
+        fun acexFileBegin(path: String?, byteLength: Long) {
+            acexWriter?.fileBegin(path, byteLength)
+        }
+
+        @JavascriptInterface
+        fun acexFileChunk(path: String?, chunk: String?) {
+            if (chunk == null) return
+            acexWriter?.fileChunk(path, chunk)
+        }
+
+        @JavascriptInterface
+        fun acexFileEnd(path: String?) {
+            acexWriter?.fileEnd(path)
+        }
+
+        @JavascriptInterface
+        fun acexFinish(key: String?, files: Int): Boolean {
+            val writer = acexWriter ?: return false
+            acexWriter = null
+            return writer.finish(key, files)
+        }
+
+        @JavascriptInterface
+        fun acexAbort(reason: String?) {
+            acexWriter?.abort(reason)
+            acexWriter = null
+        }
+
+        @JavascriptInterface
         fun abortDxfCache(key: String?, reason: String?) {
             if (!cacheWriterEnabled || key != cacheKey || cacheStore == null) return
             cacheStore.abort(key, reason)
         }
     }, "SheetpadNative")
 
+    val acexRoot = File(context.filesDir, ACEX_DIR_NAME)
+
     val assetLoader = WebViewAssetLoader.Builder()
+        .addPathHandler("/acex/") { request ->
+            val relative = request.removePrefix("/acex/").trimStart('/')
+            val target = File(acexRoot, relative)
+            val rootPath = acexRoot.canonicalPath + File.separator
+            val ok = target.isFile && target.canonicalPath.startsWith(rootPath)
+            if (!ok) {
+                WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
+            } else {
+                val mime = when {
+                    target.name.endsWith(".html", true) -> "text/html"
+                    target.name.endsWith(".json", true) -> "application/json"
+                    target.name.endsWith(".gz", true) -> "application/gzip"
+                    else -> "application/octet-stream"
+                }
+                runCatching {
+                    WebResourceResponse(
+                        mime,
+                        "utf-8",
+                        200,
+                        "OK",
+                        mapOf(
+                            "Cache-Control" to "no-store",
+                            "Access-Control-Allow-Origin" to "*"
+                        ),
+                        FileInputStream(target)
+                    )
+                }.getOrElse {
+                    WebResourceResponse("text/plain", "utf-8", 500, "Error", null, null)
+                }
+            }
+        }
         .addPathHandler("/dwg/") {
             if (!file.isFile || file.length() <= 0L) {
                 WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
@@ -2207,6 +2485,19 @@ private fun createDwgCanvasWebView(
             request: WebResourceRequest
         ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
 
+        override fun onPageFinished(view: WebView, url: String?) {
+            if (!acexMode) return
+            // ACEX 只读运行时不知道我们的桥，这里补一个最小状态壳：
+            // 原生轮询拿到 drawable 就撤加载层，其余工具留给运行时自己的界面。
+            view.evaluateJavascript(ACEX_BRIDGE_STUB, null)
+            // ACEX 运行时不会回调我们的 onBridgeReady / onDocumentActivated，
+            // 这里替它把"文档已激活"补上，原生才开始轮询状态并撤加载层。
+            view.postDelayed({
+                onDocumentActivated()
+                if (view.isAttachedToWindow) onFirstFrame()
+            }, 400)
+        }
+
         override fun onRenderProcessGone(
             view: WebView?,
             detail: android.webkit.RenderProcessGoneDetail?
@@ -2222,6 +2513,12 @@ private fun createDwgCanvasWebView(
     val compatFlag = if (forceCompatDwg) "1" else "0"
     val renderWorkerFlag =
         if (ViewerPrefs.webRenderWorkerExperimental(context)) "1" else "0"
+    if (acexMode) {
+        val encodedKey = URLEncoder.encode(cacheKey, "UTF-8")
+        webView.loadUrl("https://appassets.androidplatform.net/acex/$encodedKey/$ACEX_VIEWER_FILE")
+        return webView
+    }
+
     webView.loadUrl(
         "https://appassets.androidplatform.net/index.html" +
             "?embed=1&name=$encodedName&cacheKey=$encodedKey" +
