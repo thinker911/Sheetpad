@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.ConsoleMessage
@@ -14,6 +15,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
@@ -36,7 +38,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,7 +55,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.clip
@@ -82,6 +88,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
 
@@ -103,13 +110,498 @@ class CadActivity : ComponentActivity() {
         val name = intent.getStringExtra(EXTRA_NAME) ?: File(path).name
         val useWebDwg = name.substringAfterLast('.', "").equals("dwg", ignoreCase = true) &&
             ViewerPrefs.dwgEngine(this) == ViewerPrefs.ENGINE_WEB
+        if (useWebDwg) {
+            startActivity(WebDwgShellActivity.intent(this, File(path), name))
+            finish()
+            return
+        }
         setContent {
             SheetpadTheme {
-                if (useWebDwg) {
-                    WebDwgScreen(path = path, name = name, onBack = { finish() })
-                } else {
-                    CadScreen(path = path, name = name, onBack = { finish() })
+                CadScreen(path = path, name = name, onBack = { finish() })
+            }
+        }
+    }
+}
+
+/**
+ * v1.0.39：DWG Web 页回到已验证 Demo 的原生 View 容器：
+ * FrameLayout 全屏承载 WebView，Compose 只做透明悬浮层，不用 AndroidView 包 WebView。
+ * 解析期间不做 30 秒假就绪，避免把“仍在解析/桥未回调”显示成空白画布。
+ */
+class WebDwgShellActivity : ComponentActivity() {
+
+    companion object {
+        private const val EXTRA_PATH = "path"
+        private const val EXTRA_NAME = "name"
+
+        fun intent(context: Context, file: File, name: String): Intent =
+            Intent(context, WebDwgShellActivity::class.java)
+                .putExtra(EXTRA_PATH, file.absolutePath)
+                .putExtra(EXTRA_NAME, name)
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val logs = androidx.compose.runtime.mutableStateListOf<String>()
+
+    private var webView: WebView? = null
+    private var readyCheck: Runnable? = null
+    private var sourceFile: File? = null
+    private var displayName: String = "drawing.dwg"
+    private var cacheKey: String? = null
+    private var cacheWriterEnabled = false
+    private var dxfCacheStore: WebDxfCacheStore? = null
+
+    private var preparedFile by mutableStateOf<File?>(null)
+    private var ready by mutableStateOf(false)
+    private var bridgeReady by mutableStateOf(false)
+    private var status by mutableStateOf("正在读取图纸…")
+    private var error by mutableStateOf<String?>(null)
+    private var panel by mutableIntStateOf(0)
+    private var measure by mutableStateOf(false)
+    private var note by mutableStateOf<String?>(null)
+    private var layers by mutableStateOf<List<CadLayer>>(emptyList())
+    private var layerCurrent by mutableStateOf("")
+    private var layouts by mutableStateOf<List<String>>(emptyList())
+    private var activeLayout by mutableStateOf("")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val path = intent.getStringExtra(EXTRA_PATH)
+        val name = intent.getStringExtra(EXTRA_NAME) ?: "drawing.dwg"
+        if (path.isNullOrBlank()) {
+            finish()
+            return
+        }
+
+        sourceFile = File(path)
+        displayName = name
+        val holder = FrameLayout(this)
+        val composeView = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                SheetpadTheme {
+                    WebDwgShellOverlay(
+                        prepared = preparedFile,
+                        ready = ready,
+                        status = status,
+                        error = error,
+                        diagnostics = logs.joinToString("\n"),
+                        lastLog = logs.lastOrNull().orEmpty(),
+                        panel = panel,
+                        measure = measure,
+                        note = note,
+                        layers = layers,
+                        layerCurrent = layerCurrent,
+                        layouts = layouts,
+                        activeLayout = activeLayout,
+                        onBack = { finish() },
+                        onPanelLayer = { panel = if (panel == 1) 0 else 1 },
+                        onPanelMeasure = {
+                            val next = !measure
+                            measure = next
+                            evalString(
+                                if (next) "window.Sheetpad?.startMeasure?.()"
+                                else "window.Sheetpad?.clearMeasure?.()"
+                            )
+                        },
+                        onPanelLayout = { panel = if (panel == 2) 0 else 2 },
+                        onClearMeasure = {
+                            measure = false
+                            evalString("window.Sheetpad?.clearMeasure?.()")
+                        },
+                        onToggleLayer = { layer, visible ->
+                            layers = layers.map {
+                                if (it.name == layer) it.copy(visible = visible) else it
+                            }
+                            evalString(
+                                "window.Sheetpad?.setLayerVisible?.(${JSONObject.quote(layer)}, $visible)"
+                            ) { ok -> if (ok != "true") refreshLayers() }
+                        },
+                        onPickLayer = { layer ->
+                            layerCurrent = layer
+                            evalString(
+                                "window.Sheetpad?.setCurrentLayer?.(${JSONObject.quote(layer)})"
+                            )
+                            note = "当前层：$layer"
+                        },
+                        onPickLayout = { picked ->
+                            val actual = if (picked == "模型") "Model" else picked
+                            activeLayout = actual
+                            panel = 0
+                            evalString(
+                                "window.Sheetpad?.setLayout?.(${JSONObject.quote(actual)})"
+                            )
+                            note = "已切换布局：$picked"
+                        },
+                        onUseNative = {
+                            ViewerPrefs.setDwgEngine(this@WebDwgShellActivity, ViewerPrefs.ENGINE_NATIVE)
+                            val source = sourceFile
+                            if (source != null) {
+                                startActivity(CadActivity.intent(this@WebDwgShellActivity, source, displayName))
+                            }
+                            finish()
+                        }
+                    )
                 }
+            }
+        }
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
+            addView(
+                holder,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            addView(
+                composeView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        setContentView(root)
+
+        val source = sourceFile ?: return
+        Thread({
+            val result = runCatching { prepareWebDwgOpen(this, source) }
+            mainHandler.post {
+                result.onSuccess { prepared ->
+                    preparedFile = prepared.file
+                    cacheKey = prepared.key
+                    cacheWriterEnabled = prepared.canWriteDxf
+                    dxfCacheStore = WebDxfCacheStore(applicationContext, source) { message ->
+                        mainHandler.post { appendLog(message) }
+                    }
+                    appendLog(
+                        if (prepared.canWriteDxf) {
+                            "dwg source ready: ${prepared.file.length()} bytes"
+                        } else {
+                            "dxf cache hit: ${prepared.file.length()} bytes"
+                        }
+                    )
+                    attachWebView(holder, prepared.file, prepared.displayName, prepared.key, prepared.canWriteDxf)
+                }.onFailure { failure ->
+                    error = "无法读取图纸文件：${failure.message ?: "文件不存在或没有读取权限"}"
+                }
+            }
+        }, "sheetpad-dwg-prepare").start()
+    }
+
+    private fun attachWebView(
+        holder: FrameLayout,
+        file: File,
+        name: String,
+        cacheKey: String,
+        cacheWriterEnabled: Boolean
+    ) {
+        if (webView != null) return
+        val web = createDwgCanvasWebView(
+            context = this,
+            file = file,
+            displayName = name,
+            cacheKey = cacheKey,
+            cacheWriterEnabled = cacheWriterEnabled,
+            cacheStore = dxfCacheStore,
+            onBridgeReady = {
+                bridgeReady = true
+                appendLog("bridge ready")
+                scheduleReadyCheck(400)
+            },
+            onDocumentActivated = {
+                appendLog("document activated")
+                scheduleReadyCheck(300)
+            },
+            onLog = ::appendLog,
+            onError = { message ->
+                appendLog("error: $message")
+                error = message
+                readyCheck?.let(mainHandler::removeCallbacks)
+            },
+            onCreated = { created -> webView = created }
+        )
+        holder.addView(
+            web,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    private fun appendLog(message: String) {
+        val line = message.take(500)
+        logs.add(line)
+        if (logs.size > 30) logs.removeAt(0)
+        Log.i("SheetpadWeb", line)
+    }
+
+    private fun evalString(script: String, onValue: (String?) -> Unit = {}) {
+        val web = webView ?: return
+        web.evaluateJavascript(script) { raw -> onValue(decodeJsString(raw)) }
+    }
+
+    private fun refreshLayers() {
+        evalString("window.Sheetpad?.getLayers?.()") { jsonText ->
+            val json = jsonText?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return@evalString
+            layerCurrent = json.optString("current").orEmpty()
+            val array = json.optJSONArray("layers") ?: return@evalString
+            val result = ArrayList<CadLayer>(array.length())
+            for (i in 0 until array.length()) {
+                val row = array.optJSONObject(i) ?: continue
+                result += CadLayer(
+                    name = row.optString("name"),
+                    visible = row.optBoolean("visible", true)
+                )
+            }
+            layers = result
+        }
+    }
+
+    private fun refreshLayouts() {
+        evalString("window.Sheetpad?.getLayouts?.()") { jsonText ->
+            val json = jsonText?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return@evalString
+            activeLayout = json.optString("current").orEmpty()
+            val array = json.optJSONArray("layouts")
+            val result = buildList {
+                if (array != null) {
+                    for (i in 0 until array.length()) {
+                        array.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+                if (isEmpty() && activeLayout.isNotBlank()) add(activeLayout)
+            }
+            layouts = result
+        }
+    }
+
+    private fun scheduleReadyCheck(delayMillis: Long) {
+        if (ready || error != null) return
+        readyCheck?.let(mainHandler::removeCallbacks)
+        val check = object : Runnable {
+            override fun run() = pollDocumentState()
+        }
+        readyCheck = check
+        mainHandler.postDelayed(check, delayMillis)
+    }
+
+    private fun pollDocumentState() {
+        if (ready || error != null) return
+        val web = webView ?: return
+        web.evaluateJavascript("window.Sheetpad?.getOpenState?.()") { raw ->
+            if (ready || error != null) return@evaluateJavascript
+            val json = decodeJsString(raw)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val entityCount = json?.optInt("entities", 0) ?: 0
+            val jsReady = json?.optBoolean("ready", false) ?: false
+            if (jsReady || entityCount > 0) {
+                onDocumentReady()
+            } else {
+                status = "正在解析 DWG，大图可能需要数十秒…"
+                scheduleReadyCheck(1000)
+            }
+        }
+    }
+
+    private fun onDocumentReady() {
+        if (ready) return
+        ready = true
+        status = ""
+        appendLog("model entities ready")
+        refreshLayers()
+        refreshLayouts()
+        refreshDiagnostics()
+        mainHandler.postDelayed({
+            evalString("window.Sheetpad?.zoomFit?.()")
+        }, 350)
+        if (cacheWriterEnabled && cacheKey != null) {
+            val key = cacheKey
+            mainHandler.postDelayed({
+                appendLog("dxf cache export scheduled")
+                evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
+            }, 4500)
+        }
+    }
+
+    private fun refreshDiagnostics() {
+        evalString("window.Sheetpad?.getDiagnostics?.()") { jsonText ->
+            if (!jsonText.isNullOrBlank()) appendLog("diagnostics: $jsonText")
+        }
+    }
+
+    override fun onDestroy() {
+        readyCheck?.let(mainHandler::removeCallbacks)
+        mainHandler.removeCallbacksAndMessages(null)
+        webView?.apply {
+            stopLoading()
+            (parent as? ViewGroup)?.removeView(this)
+            destroy()
+        }
+        webView = null
+        dxfCacheStore?.close()
+        dxfCacheStore = null
+        super.onDestroy()
+    }
+}
+
+@Composable
+private fun WebDwgShellOverlay(
+    prepared: File?,
+    ready: Boolean,
+    status: String,
+    error: String?,
+    diagnostics: String,
+    lastLog: String,
+    panel: Int,
+    measure: Boolean,
+    note: String?,
+    layers: List<CadLayer>,
+    layerCurrent: String,
+    layouts: List<String>,
+    activeLayout: String,
+    onBack: () -> Unit,
+    onPanelLayer: () -> Unit,
+    onPanelMeasure: () -> Unit,
+    onPanelLayout: () -> Unit,
+    onClearMeasure: () -> Unit,
+    onToggleLayer: (String, Boolean) -> Unit,
+    onPickLayer: (String) -> Unit,
+    onPickLayout: (String) -> Unit,
+    onUseNative: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var localNote by remember { mutableStateOf(note) }
+    LaunchedEffect(note) {
+        localNote = note
+        if (note != null) {
+            delay(1800)
+            localNote = null
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (prepared == null || error != null) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF0B1013))) {
+                if (error != null) {
+                    WebDwgErrorPane(
+                        message = error,
+                        diagnostics = diagnostics,
+                        onBack = onBack,
+                        onUseNative = onUseNative
+                    )
+                } else {
+                    Column(
+                        Modifier.fillMaxSize().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator(color = Palette.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+                        Spacer(Modifier.height(14.dp))
+                        Text(status, fontSize = 13.sp, color = Palette.sub, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        }
+
+        if (error == null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(SHELL_CHIP_BG)
+                        .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_back),
+                        contentDescription = "返回",
+                        tint = Palette.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        if (prepared != null && !ready && error == null) {
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 28.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(status, fontSize = 11.sp, color = Palette.sub, textAlign = TextAlign.Center)
+                if (lastLog.isNotBlank()) {
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        lastLog,
+                        fontSize = 9.sp,
+                        color = Color(0x668A97A3),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Spacer(Modifier.height(9.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = Palette.accent,
+                    trackColor = Color(0x14FFFFFF)
+                )
+            }
+        }
+
+        if (ready && error == null) {
+            CadTools(
+                layerCount = layers.size,
+                measure = measure,
+                measureCount = 0,
+                panel = panel,
+                onLayer = onPanelLayer,
+                onMeasure = onPanelMeasure,
+                onLayout = onPanelLayout,
+                onClearMeasure = onClearMeasure
+            )
+
+            when (panel) {
+                1 -> LayerPanel(
+                    layers = layers,
+                    current = layerCurrent,
+                    onToggle = onToggleLayer,
+                    onPick = onPickLayer
+                )
+
+                2 -> {
+                    val labels = layouts.associateWith { if (it == "Model") "模型" else it }
+                    val rows = layouts.map { (labels[it] ?: it) to -1 }
+                    LayoutPanel(
+                        rows = rows,
+                        current = labels[activeLayout] ?: activeLayout,
+                        showCounts = false,
+                        onPick = onPickLayout
+                    )
+                }
+            }
+        }
+
+        localNote?.let { text ->
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 92.dp)
+            ) {
+                MessagePill(text)
             }
         }
     }
@@ -727,12 +1219,12 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
     LaunchedEffect(path) {
         status = "正在读取图纸…"
         val result = withContext(Dispatchers.IO) {
-            runCatching { prepareWebDwgCache(context, sourceFile) }
+            runCatching { prepareWebDwgOpen(context, sourceFile) }
         }
-        result.onSuccess {
-            preparedFile = it
+        result.onSuccess { prepared ->
+            preparedFile = prepared.file
             status = "正在启动 CAD 内核…"
-            appendLog("dwg cache ready: ${it.length()} bytes")
+            appendLog("dwg open file ready: ${prepared.file.length()} bytes")
         }.onFailure {
             error = "无法读取图纸文件：${it.message ?: "文件不存在或没有读取权限"}"
         }
@@ -799,7 +1291,10 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
                     createDwgCanvasWebView(
                         context = webContext,
                         file = dwg,
-                        displayName = name,
+                        displayName = dwg.name,
+                        cacheKey = "",
+                        cacheWriterEnabled = false,
+                        cacheStore = null,
                         onBridgeReady = {
                             bridgeReady = true
                             pollUntilDocumentReady()
@@ -979,19 +1474,44 @@ private fun WebDwgErrorPane(
     }
 }
 
+private const val WEB_CONVERSION_SCHEMA = "mlight-dxf-v1"
+private const val WEB_CONVERSION_MAX_FILES = 20
+private const val WEB_CONVERSION_MAX_BYTES = 1024L * 1024L * 1024L
+
+private data class PreparedWebFile(
+    val file: File,
+    val displayName: String,
+    val key: String,
+    val canWriteDxf: Boolean
+)
+
 /**
  * 与已验证 demo 对齐：WebView 不直接读外部路径，而是先把文件放到应用缓存，
- * 再由 /dwg/current 字节流返回。key 只使用路径/大小/修改时间，避免为了哈希再通读一遍大图。
+ * 再由 /dwg/current 字节流返回。key 使用路径/大小/修改时间和转换格式版本，
+ * 避免为了哈希再通读一遍大图；解析器或缓存结构变化时提升 schema。
  */
-private fun prepareWebDwgCache(context: Context, source: File): File {
-    if (!source.isFile || source.length() <= 0L) {
-        throw java.io.FileNotFoundException(source.absolutePath)
-    }
-    val dir = File(context.cacheDir, "web-dwg").apply { mkdirs() }
-    val fingerprint = "${source.absolutePath}|${source.length()}|${source.lastModified()}"
-    val key = MessageDigest.getInstance("SHA-1")
+private fun webSourceKey(source: File): String {
+    val fingerprint = "$WEB_CONVERSION_SCHEMA|${source.absolutePath}|${source.length()}|${source.lastModified()}"
+    return MessageDigest.getInstance("SHA-1")
         .digest(fingerprint.toByteArray())
         .joinToString("") { "%02x".format(it) }
+}
+
+private fun findConvertedDxf(context: Context, source: File, key: String): File? {
+    val dir = File(context.filesDir, "cad-converted")
+    val metaFile = File(dir, "$key.json")
+    val dxfFile = File(dir, "$key.dxf")
+    if (!metaFile.isFile || !dxfFile.isFile || dxfFile.length() < 64L) return null
+    val metadata = runCatching { JSONObject(metaFile.readText()) }.getOrNull() ?: return null
+    val valid = metadata.optString("schema") == WEB_CONVERSION_SCHEMA &&
+        metadata.optLong("sourceSize") == source.length() &&
+        metadata.optLong("sourceMtime") == source.lastModified() &&
+        metadata.optLong("dxfBytes") == dxfFile.length()
+    return if (valid) dxfFile else null
+}
+
+private fun copySourceToWebCache(context: Context, source: File, key: String): File {
+    val dir = File(context.cacheDir, "web-dwg").apply { mkdirs() }
     val target = File(dir, "$key.dwg")
     if (target.isFile && target.length() == source.length()) return target
 
@@ -1008,6 +1528,149 @@ private fun prepareWebDwgCache(context: Context, source: File): File {
     return target
 }
 
+private fun prepareWebDwgOpen(context: Context, source: File): PreparedWebFile {
+    if (!source.isFile || source.length() <= 0L) {
+        throw java.io.FileNotFoundException(source.absolutePath)
+    }
+    val key = webSourceKey(source)
+    val converted = findConvertedDxf(context, source, key)
+    return if (converted != null) {
+        val baseName = source.nameWithoutExtension.ifBlank { "drawing" }
+        PreparedWebFile(converted, "$baseName.cached.dxf", key, false)
+    } else {
+        val copied = copySourceToWebCache(context, source, key)
+        PreparedWebFile(copied, source.name, key, true)
+    }
+}
+
+/**
+ * 接收 JS 分块导出的 DXF。WebView Binder 单次传字符串有大小限制，
+ * 因此前端按 128K 字符切片，这里按序号顺序写入临时文件并在完成后原子改名。
+ */
+private class WebDxfCacheStore(
+    context: Context,
+    private val source: File,
+    private val onEvent: (String) -> Unit
+) {
+    private val dir = File(context.filesDir, "cad-converted").apply { mkdirs() }
+    private val lock = Any()
+    private var activeKey: String? = null
+    private var output: FileOutputStream? = null
+    private var tempFile: File? = null
+    private var nextIndex = 0
+    private var charCount = 0L
+
+    fun begin(key: String, expectedChars: Long) = synchronized(lock) {
+        require(key.matches(Regex("[0-9a-f]{40}"))) { "invalid cache key" }
+        closeLocked(deleteTemp = true)
+        val usable = dir.usableSpace
+        val estimatedBytes = if (expectedChars > 0L) expectedChars * 3L else 0L
+        if (usable < 300L * 1024L * 1024L ||
+            (estimatedBytes > 0L && estimatedBytes + 100L * 1024L * 1024L > usable)
+        ) {
+            throw IllegalStateException("存储空间不足，未写入转换缓存")
+        }
+        val tmp = File(dir, "$key.dxf.part")
+        activeKey = key
+        tempFile = tmp
+        output = FileOutputStream(tmp)
+        nextIndex = 0
+        charCount = 0L
+    }
+
+    fun append(key: String, index: Int, chunk: String) = synchronized(lock) {
+        val stream = output ?: throw IllegalStateException("cache stream not open")
+        if (key != activeKey || index != nextIndex) {
+            throw IllegalStateException("cache chunk sequence mismatch: $index != $nextIndex")
+        }
+        stream.write(chunk.toByteArray(Charsets.UTF_8))
+        nextIndex++
+        charCount += chunk.length.toLong()
+    }
+
+    fun finish(key: String, entities: Int, layouts: Int, reportedChars: Long): Boolean = synchronized(lock) {
+        val stream = output ?: return@synchronized false
+        val tmp = tempFile ?: return@synchronized false
+        try {
+            stream.flush()
+            stream.fd.sync()
+            stream.close()
+            output = null
+
+            val target = File(dir, "$key.dxf")
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.inputStream().use { input ->
+                    FileOutputStream(target).use { output -> input.copyTo(output, 1 shl 16) }
+                }
+                tmp.delete()
+            }
+
+            val metadata = JSONObject().apply {
+                put("schema", WEB_CONVERSION_SCHEMA)
+                put("sourceName", source.name)
+                put("sourceSize", source.length())
+                put("sourceMtime", source.lastModified())
+                put("dxfBytes", target.length())
+                put("reportedChars", reportedChars)
+                put("charCount", charCount)
+                put("entities", entities)
+                put("layouts", layouts)
+                put("createdAt", System.currentTimeMillis())
+            }
+            File(dir, "$key.json").writeText(metadata.toString(), Charsets.UTF_8)
+            cleanupLruLocked(key)
+            onEvent("dxf cache saved: ${target.length()} bytes, entities=$entities, layouts=$layouts")
+            activeKey = null
+            tempFile = null
+            true
+        } catch (error: Exception) {
+            closeLocked(deleteTemp = true)
+            onEvent("dxf cache finalize failed: ${error.message}")
+            false
+        }
+    }
+
+    fun abort(key: String, reason: String?) = synchronized(lock) {
+        if (key == activeKey) {
+            closeLocked(deleteTemp = true)
+            onEvent("dxf cache aborted: ${reason?.take(160) ?: "unknown"}")
+        }
+    }
+
+    fun close() = synchronized(lock) {
+        closeLocked(deleteTemp = true)
+    }
+
+    private fun closeLocked(deleteTemp: Boolean) {
+        runCatching { output?.flush() }
+        runCatching { output?.close() }
+        output = null
+        if (deleteTemp) tempFile?.delete()
+        tempFile = null
+        activeKey = null
+        nextIndex = 0
+        charCount = 0L
+    }
+
+    private fun cleanupLruLocked(currentKey: String) {
+        val dxfFiles = dir.listFiles { file -> file.isFile && file.name.endsWith(".dxf") }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        var usedBytes = 0L
+        dxfFiles.forEachIndexed { index, file ->
+            val withinCount = index < WEB_CONVERSION_MAX_FILES
+            val withinSize = usedBytes + file.length() <= WEB_CONVERSION_MAX_BYTES
+            if (file.nameWithoutExtension == currentKey || (withinCount && withinSize)) {
+                usedBytes += file.length()
+            } else {
+                file.delete()
+                File(dir, "${file.nameWithoutExtension}.json").delete()
+            }
+        }
+    }
+}
+
 private fun decodeJsString(raw: String?): String? {
     if (raw == null || raw == "null") return null
     return runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: raw
@@ -1018,6 +1681,9 @@ private fun createDwgCanvasWebView(
     context: Context,
     file: File,
     displayName: String,
+    cacheKey: String,
+    cacheWriterEnabled: Boolean,
+    cacheStore: WebDxfCacheStore?,
     onBridgeReady: () -> Unit,
     onDocumentActivated: () -> Unit,
     onLog: (String) -> Unit,
@@ -1067,6 +1733,30 @@ private fun createDwgCanvasWebView(
         fun onError(message: String?) {
             webView.post { onError(message?.takeIf { it.isNotBlank() } ?: "图纸解析失败") }
         }
+
+        @JavascriptInterface
+        fun beginDxfCache(key: String?, expectedChars: Long) {
+            if (!cacheWriterEnabled || key != cacheKey || cacheStore == null) return
+            cacheStore.begin(key, expectedChars)
+        }
+
+        @JavascriptInterface
+        fun appendDxfCacheChunk(key: String?, index: Int, chunk: String?) {
+            if (!cacheWriterEnabled || key != cacheKey || cacheStore == null || chunk == null) return
+            cacheStore.append(key, index, chunk)
+        }
+
+        @JavascriptInterface
+        fun finishDxfCache(key: String?, entities: Int, layouts: Int, chars: Long): Boolean {
+            if (!cacheWriterEnabled || key != cacheKey || cacheStore == null) return false
+            return cacheStore.finish(key, entities, layouts, chars)
+        }
+
+        @JavascriptInterface
+        fun abortDxfCache(key: String?, reason: String?) {
+            if (!cacheWriterEnabled || key != cacheKey || cacheStore == null) return
+            cacheStore.abort(key, reason)
+        }
     }, "SheetpadNative")
 
     val assetLoader = WebViewAssetLoader.Builder()
@@ -1110,8 +1800,11 @@ private fun createDwgCanvasWebView(
     }
 
     val encodedName = URLEncoder.encode(displayName, "UTF-8")
+    val encodedKey = URLEncoder.encode(cacheKey, "UTF-8")
+    val writerFlag = if (cacheWriterEnabled) "1" else "0"
     webView.loadUrl(
-        "https://appassets.androidplatform.net/index.html?embed=1&name=$encodedName"
+        "https://appassets.androidplatform.net/index.html" +
+            "?embed=1&name=$encodedName&cacheKey=$encodedKey&cacheWriter=$writerFlag"
     )
     return webView
 }

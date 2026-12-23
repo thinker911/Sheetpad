@@ -80,6 +80,11 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
 
+        <activity
+            android:name=".viewer.WebDwgShellActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
+            android:exported="false" />
+
         <!-- 分享/打印 PDF 要经 FileProvider 把私有目录里的副本授出去 -->
         <provider
             android:name="androidx.core.content.FileProvider"
