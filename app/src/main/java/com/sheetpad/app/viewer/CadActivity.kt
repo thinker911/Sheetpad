@@ -442,18 +442,26 @@ class WebDwgShellActivity : ComponentActivity() {
             if (ready || error != null) return@evaluateJavascript
             val json = decodeJsString(raw)?.let { runCatching { JSONObject(it) }.getOrNull() }
             val entityCount = json?.optInt("entities", 0) ?: 0
+            val activeEntities = json?.optInt("activeEntities", entityCount) ?: entityCount
+            val modelEntities = json?.optInt("modelEntities", entityCount) ?: entityCount
+            val extentsReady = json?.optBoolean("extentsReady", false) ?: false
             val jsReady = json?.optBoolean("ready", false) ?: false
             val drawable = if (json?.has("drawable") == true) {
                 json.optBoolean("drawable", false)
             } else {
-                jsReady || entityCount > 0
+                jsReady || activeEntities > 0 || modelEntities > 0 || extentsReady
             }
             if (drawable) {
                 onDocumentReady(json)
             } else {
                 val phase = json?.optString("phase").orEmpty().ifBlank { "parsing" }
                 if (phase != lastWebPhase) {
-                    appendLog("web phase: $phase, entities=$entityCount")
+                    val converting = json?.optBoolean("converting", false) ?: false
+                    val processing = json?.optBoolean("processing", false) ?: false
+                    appendLog(
+                        "web phase: $phase, active=$activeEntities, model=$modelEntities, " +
+                            "extents=$extentsReady, converting=$converting, processing=$processing"
+                    )
                     lastWebPhase = phase
                 }
                 status = webLoadingStatus(phase)
@@ -1341,19 +1349,22 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
         }
     }
 
-    // 初始空库也有 0 图层，必须等模型空间实体进入数据库后再撤底部进度；
-    // 文档激活事件会唤醒一次轮询，常规轮询作为事件未触发时的兜底。
+    // 初始空库也有 0 图层；多布局图纸可能只有图纸空间实体，因此同时参考活动空间、
+    // 模型空间和绘图范围。文档激活事件会唤醒一次轮询，常规轮询作为兜底。
     fun pollUntilDocumentReady() {
         if (ready || error != null) return
         evalString("window.Sheetpad?.getOpenState?.()") { jsonText ->
             if (ready || error != null) return@evalString
             val json = jsonText?.let { runCatching { JSONObject(it) }.getOrNull() }
             val entityCount = json?.optInt("entities", 0) ?: 0
+            val activeEntities = json?.optInt("activeEntities", entityCount) ?: entityCount
+            val modelEntities = json?.optInt("modelEntities", entityCount) ?: entityCount
+            val extentsReady = json?.optBoolean("extentsReady", false) ?: false
             val jsReady = json?.optBoolean("ready", false) ?: false
             val drawable = if (json?.has("drawable") == true) {
                 json.optBoolean("drawable", false)
             } else {
-                jsReady || entityCount > 0
+                jsReady || activeEntities > 0 || modelEntities > 0 || extentsReady
             }
             if (drawable) {
                 ready = true
