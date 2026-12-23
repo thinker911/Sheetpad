@@ -712,6 +712,8 @@ private fun WebDwgShellOverlay(
     acexMode: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
+    // 空白但不报错时没有入口看日志，真机问题就无法定位。这里给一个常显的「诊断」入口。
+    var showDiagnostics by remember { mutableStateOf(false) }
     var localNote by remember { mutableStateOf(note) }
     LaunchedEffect(note) {
         localNote = note
@@ -773,6 +775,19 @@ private fun WebDwgShellOverlay(
 
                 Box(
                     Modifier
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(SHELL_CHIP_BG)
+                        .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
+                        .clickable { showDiagnostics = true }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("诊断", fontSize = 12.sp, color = Palette.sub)
+                }
+
+                Box(
+                    Modifier
                         .size(42.dp)
                         .clip(RoundedCornerShape(21.dp))
                         .background(SHELL_CHIP_BG)
@@ -817,6 +832,45 @@ private fun WebDwgShellOverlay(
                     color = Palette.accent,
                     trackColor = Color(0x14FFFFFF)
                 )
+            }
+        }
+
+        if (showDiagnostics) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xF20B1013))
+                    .clickable { showDiagnostics = false }
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 16.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("运行诊断", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+                        Text("点空白处关闭", fontSize = 11.sp, color = Palette.sub)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            diagnostics.ifBlank { "（还没有日志）" },
+                            fontSize = 10.sp,
+                            color = Color(0xB3C8D2DA),
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
             }
         }
 
