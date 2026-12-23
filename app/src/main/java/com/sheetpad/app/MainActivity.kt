@@ -49,7 +49,12 @@ class MainActivity : ComponentActivity() {
 
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME) vm.refreshCache()
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            // v1.1.12：回到首页也重读一次库索引。以前只刷缓存数字，
+                            // 别处（文件管理打开 / 分享 / 另一个任务实例）导入的文件要冷启动才出现。
+                            vm.refreshCache()
+                            vm.refresh()
+                        }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }

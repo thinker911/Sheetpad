@@ -36,6 +36,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -78,10 +83,11 @@ import com.sheetpad.app.data.ShareActions
 import com.sheetpad.app.data.ViewerPrefs
 import com.sheetpad.app.data.label
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val ROW_GAP = 10.dp
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
 
@@ -99,6 +105,11 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
 
     val listState = rememberLazyListState()
     val context = LocalContext.current
+
+    // v1.1.12：下拉刷新。只重读库索引（不扫手机目录），转够 400ms 再收，避免一闪而过。
+    var refreshing by remember { mutableStateOf(false) }
+    val pullScope = rememberCoroutineScope()
+    val pullState = rememberPullToRefreshState()
 
     // v1.0.15：导入改走「本地文件」页自己扫描，系统选择器与 OpenDocumentsFiltered 不再使用
 
@@ -224,6 +235,30 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                         }
                     }
             ) {
+              PullToRefreshBox(
+                  isRefreshing = refreshing,
+                  onRefresh = {
+                      if (!refreshing) {
+                          refreshing = true
+                          pullScope.launch {
+                              delay(400)
+                              vm.refreshNow()
+                              refreshing = false
+                          }
+                      }
+                  },
+                  modifier = Modifier.fillMaxSize(),
+                  state = pullState,
+                  indicator = {
+                      PullToRefreshDefaults.Indicator(
+                          state = pullState,
+                          isRefreshing = refreshing,
+                          modifier = Modifier.align(Alignment.TopCenter),
+                          containerColor = Color.Transparent,
+                          color = Palette.accent
+                      )
+                  }
+              ) {
                 if (filtered.isEmpty()) {
                     EmptyState(
                         tab = tab,
@@ -272,6 +307,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 }
             }
 
+            }
             // v1.0.24：这里原来还有 8dp Spacer，是最后一行到屏幕底之间那截底色的另一半，去掉
         }
 

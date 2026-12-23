@@ -712,8 +712,17 @@ private fun WebDwgShellOverlay(
     acexMode: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     // 空白但不报错时没有入口看日志，真机问题就无法定位。这里给一个常显的「诊断」入口。
     var showDiagnostics by remember { mutableStateOf(false) }
+    // v1.1.12：诊断日志一键复制到剪贴板，方便直接发出来。
+    var logCopied by remember { mutableStateOf(false) }
+    LaunchedEffect(logCopied) {
+        if (logCopied) {
+            delay(1400)
+            logCopied = false
+        }
+    }
     var localNote by remember { mutableStateOf(note) }
     LaunchedEffect(note) {
         localNote = note
@@ -855,8 +864,39 @@ private fun WebDwgShellOverlay(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("运行诊断", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Palette.text)
-                        Text("点空白处关闭", fontSize = 11.sp, color = Palette.sub)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (logCopied) {
+                                Text("已复制", fontSize = 11.sp, color = Palette.accent)
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text(
+                                "复制",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Palette.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .border(
+                                        androidx.compose.foundation.BorderStroke(1.dp, Palette.accentLine),
+                                        RoundedCornerShape(11.dp)
+                                    )
+                                    .clickable {
+                                        val text = diagnostics.ifBlank { "（还没有日志）" }
+                                        runCatching {
+                                            val cm = context.getSystemService(
+                                                android.content.Context.CLIPBOARD_SERVICE
+                                            ) as android.content.ClipboardManager
+                                            cm.setPrimaryClip(
+                                                android.content.ClipData.newPlainText("Sheetpad CAD 诊断", text)
+                                            )
+                                        }
+                                        logCopied = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
+                    Text("点空白处关闭", fontSize = 11.sp, color = Palette.sub)
                     Spacer(Modifier.height(10.dp))
                     Column(
                         Modifier

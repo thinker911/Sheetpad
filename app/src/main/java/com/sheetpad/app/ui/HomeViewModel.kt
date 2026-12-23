@@ -75,11 +75,17 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            val loaded = withContext(Dispatchers.IO) { store.list() }
-            files = loaded
-            loading = false
-        }
+        viewModelScope.launch { refreshNow() }
+    }
+
+    /**
+     * v1.1.12：读一次索引并更新列表，挂起版 —— 供下拉刷新等待完成后再收指示器。
+     * 只读库索引 + 校验文件还在（几十毫秒），不扫手机目录。
+     */
+    suspend fun refreshNow() {
+        val loaded = withContext(Dispatchers.IO) { store.list() }
+        files = loaded
+        loading = false
     }
 
     fun import(uris: List<Uri>) {
