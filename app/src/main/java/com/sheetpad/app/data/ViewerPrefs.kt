@@ -14,6 +14,7 @@ object ViewerPrefs {
 
     private const val PREFS_NAME = "sheetpad"
     private const val KEY_DWG_ENGINE = "dwg_engine"
+    private const val KEY_WEB_RENDER_WORKER = "web_render_worker_experimental"
 
     fun dwgEngine(context: Context): String =
         prefs(context).getString(KEY_DWG_ENGINE, ENGINE_WEB) ?: ENGINE_WEB
@@ -21,6 +22,14 @@ object ViewerPrefs {
     fun setDwgEngine(context: Context, engine: String) {
         val value = if (engine == ENGINE_NATIVE) ENGINE_NATIVE else ENGINE_WEB
         prefs(context).edit().putString(KEY_DWG_ENGINE, value).apply()
+    }
+
+    /** v1.0.41：Web 渲染 worker 仅作真机实验，默认关闭，避免 WebView 兼容问题影响默认路径。 */
+    fun webRenderWorkerExperimental(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_WEB_RENDER_WORKER, false)
+
+    fun setWebRenderWorkerExperimental(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_WEB_RENDER_WORKER, enabled).apply()
     }
 
     private fun prefs(context: Context) =

@@ -60,6 +60,7 @@ data class ViewerAction(
 fun CanvasShell(
     onBack: () -> Unit,
     actions: List<ViewerAction> = emptyList(),
+    onSwitchEngine: (() -> Unit)? = null,
     progress: Float? = null,
     progressLabel: String? = null,
     bottomBar: (@Composable () -> Unit)? = null,
@@ -93,55 +94,78 @@ fun CanvasShell(
                 )
             }
 
-            if (actions.isNotEmpty()) {
-                Box {
-                    CircleButton(
-                        onClick = { menuOpen = true },
-                        size = 42.dp,
-                        background = if (menuOpen) Color(0xF21B3A48) else SHELL_CHIP_BG,
-                        borderColor = if (menuOpen) Palette.accentLine else SHELL_CHIP_LINE
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_more),
-                            contentDescription = "更多",
-                            tint = Palette.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                        modifier = Modifier
-                            .width(168.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFA10161B))
-                            .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(12.dp))
-                    ) {
-                        actions.forEach { action ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        action.label,
-                                        fontSize = 13.5.sp,
-                                        color = if (action.enabled) Palette.text else Palette.sub
-                                    )
-                                },
-                                leadingIcon = action.iconRes?.let { res ->
-                                    {
-                                        Icon(
-                                            painterResource(res),
-                                            contentDescription = null,
-                                            tint = if (action.enabled) Palette.accent else Palette.sub,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                },
-                                enabled = action.enabled,
-                                onClick = {
-                                    menuOpen = false
-                                    action.onClick()
-                                }
+            if (onSwitchEngine != null || actions.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (onSwitchEngine != null) {
+                        CircleButton(
+                            onClick = onSwitchEngine,
+                            size = 42.dp,
+                            background = SHELL_CHIP_BG,
+                            borderColor = SHELL_CHIP_LINE
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_kernel_switch),
+                                contentDescription = "切换查看内核",
+                                tint = Palette.accent,
+                                modifier = Modifier.size(20.dp)
                             )
+                        }
+                    }
+
+                    if (actions.isNotEmpty()) {
+                        Box {
+                            CircleButton(
+                                onClick = { menuOpen = true },
+                                size = 42.dp,
+                                background = if (menuOpen) Color(0xF21B3A48) else SHELL_CHIP_BG,
+                                borderColor = if (menuOpen) Palette.accentLine else SHELL_CHIP_LINE
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_more),
+                                    contentDescription = "更多",
+                                    tint = Palette.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                                modifier = Modifier
+                                    .width(168.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFA10161B))
+                                    .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(12.dp))
+                            ) {
+                                actions.forEach { action ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                action.label,
+                                                fontSize = 13.5.sp,
+                                                color = if (action.enabled) Palette.text else Palette.sub
+                                            )
+                                        },
+                                        leadingIcon = action.iconRes?.let { res ->
+                                            {
+                                                Icon(
+                                                    painterResource(res),
+                                                    contentDescription = null,
+                                                    tint = if (action.enabled) Palette.accent else Palette.sub,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        },
+                                        enabled = action.enabled,
+                                        onClick = {
+                                            menuOpen = false
+                                            action.onClick()
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }

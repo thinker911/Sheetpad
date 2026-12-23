@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +74,7 @@ import com.sheetpad.app.BuildConfig
 import com.sheetpad.app.R
 import com.sheetpad.app.data.FileKinds
 import com.sheetpad.app.data.LibraryFile
+import com.sheetpad.app.data.ShareActions
 import com.sheetpad.app.data.ViewerPrefs
 import com.sheetpad.app.data.label
 import kotlinx.coroutines.delay
@@ -96,6 +98,7 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
     var showLicenses by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
+    val context = LocalContext.current
 
     // v1.0.15：导入改走「本地文件」页自己扫描，系统选择器与 OpenDocumentsFiltered 不再使用
 
@@ -232,7 +235,12 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                     LazyColumn(
                         state = listState,
                         // v1.0.24：底部不再留 4dp，让最后一行铺到屏幕物理底边，手势条直接压在上面
-                        contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 0.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            top = 4.dp,
+                            end = 16.dp,
+                            bottom = if (multi) 96.dp else 0.dp
+                        ),
                         verticalArrangement = Arrangement.spacedBy(ROW_GAP),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -265,6 +273,38 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
             }
 
             // v1.0.24：这里原来还有 8dp Spacer，是最后一行到屏幕底之间那截底色的另一半，去掉
+        }
+
+        if (multi) {
+            val shareCount = selected.size
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(if (shareCount > 0) Palette.accent else Palette.card)
+                    .border(
+                        BorderStroke(1.dp, Palette.accentLine),
+                        RoundedCornerShape(26.dp)
+                    )
+                    .clickable(enabled = shareCount > 0) {
+                        val files = vm.files
+                            .filter { it.sha in selected }
+                            .map(vm::fileOf)
+                        ShareActions.shareFiles(context, files)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (shareCount > 0) "分享选中（$shareCount）" else "分享文件",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (shareCount > 0) Color(0xFF04222E) else Palette.accent
+                )
+            }
         }
 
         vm.progress?.let { p ->
@@ -1014,6 +1054,7 @@ private fun CacheSettingsScreen(
 private fun ViewerSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var engine by remember { mutableStateOf(ViewerPrefs.dwgEngine(context)) }
+    var renderWorker by remember { mutableStateOf(ViewerPrefs.webRenderWorkerExperimental(context)) }
 
     Column(
         Modifier
@@ -1066,6 +1107,29 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
                     engine = ViewerPrefs.ENGINE_NATIVE
                 }
             )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Palette.card)
+                    .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("渲染加速实验", fontSize = 15.sp, color = Palette.text)
+                    Spacer(Modifier.height(3.dp))
+                    Text("缩放卡顿时可尝试后台绘制，异常时关闭即可", fontSize = 12.sp, color = Palette.sub)
+                }
+                Switch(
+                    checked = renderWorker,
+                    onCheckedChange = { enabled ->
+                        renderWorker = enabled
+                        ViewerPrefs.setWebRenderWorkerExperimental(context, enabled)
+                    }
+                )
+            }
             Spacer(Modifier.height(14.dp))
             Text(
                 "切换后重新打开图纸生效。",

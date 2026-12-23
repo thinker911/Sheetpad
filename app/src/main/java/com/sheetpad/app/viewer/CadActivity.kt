@@ -511,7 +511,8 @@ private fun WebDwgShellOverlay(
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Box(
                     Modifier
@@ -525,6 +526,23 @@ private fun WebDwgShellOverlay(
                     Icon(
                         painterResource(R.drawable.ic_back),
                         contentDescription = "返回",
+                        tint = Palette.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Box(
+                    Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(SHELL_CHIP_BG)
+                        .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
+                        .clickable(onClick = onUseNative),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_kernel_switch),
+                        contentDescription = "切换到原生内核",
                         tint = Palette.accent,
                         modifier = Modifier.size(20.dp)
                     )
@@ -730,7 +748,16 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     }.onFailure { note = "导出失败：${it.message ?: it.javaClass.simpleName}" }
                 }
             }
-        )
+        ),
+        onSwitchEngine = if (name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)) {
+            {
+                ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
+                context.startActivity(WebDwgShellActivity.intent(context, File(path), name))
+                (context as? android.app.Activity)?.finish()
+            }
+        } else {
+            null
+        }
     ) {
         when {
             error != null -> Box(Modifier.fillMaxSize().background(Color(0xFF0B1013))) {
@@ -1474,7 +1501,8 @@ private fun WebDwgErrorPane(
     }
 }
 
-private const val WEB_CONVERSION_SCHEMA = "mlight-dxf-v1"
+private const val WEB_CONVERSION_SCHEMA = "mlight-dxf-v2"
+private const val WEB_CONVERSION_PARSER_VERSION = "libredwg-web-0.8.9"
 private const val WEB_CONVERSION_MAX_FILES = 20
 private const val WEB_CONVERSION_MAX_BYTES = 1024L * 1024L * 1024L
 
@@ -1490,8 +1518,30 @@ private data class PreparedWebFile(
  * 再由 /dwg/current 字节流返回。key 使用路径/大小/修改时间和转换格式版本，
  * 避免为了哈希再通读一遍大图；解析器或缓存结构变化时提升 schema。
  */
+private val LIBRARY_SHA_NAME = Regex("[0-9a-fA-F]{64}")
+
+/**
+ * 应用库内文件名本身就是内容 SHA：重新复制/更新 mtime 不应导致缓存键漂移。
+ * 外部扫描文件仍使用路径、大小和修改时间组成指纹。
+ */
+private fun sourceFingerprint(source: File): Triple<String, Long, String?> {
+    val librarySha = source.nameWithoutExtension
+        .takeIf { LIBRARY_SHA_NAME.matches(it) }
+        ?.lowercase()
+    return if (librarySha != null) {
+        Triple("library|$librarySha|${source.length()}", -1L, librarySha)
+    } else {
+        Triple(
+            "external|${source.absolutePath}|${source.length()}|${source.lastModified()}",
+            source.lastModified(),
+            null
+        )
+    }
+}
+
 private fun webSourceKey(source: File): String {
-    val fingerprint = "$WEB_CONVERSION_SCHEMA|${source.absolutePath}|${source.length()}|${source.lastModified()}"
+    val (identity, _, _) = sourceFingerprint(source)
+    val fingerprint = "$WEB_CONVERSION_SCHEMA|$WEB_CONVERSION_PARSER_VERSION|$identity"
     return MessageDigest.getInstance("SHA-1")
         .digest(fingerprint.toByteArray())
         .joinToString("") { "%02x".format(it) }
@@ -1503,9 +1553,14 @@ private fun findConvertedDxf(context: Context, source: File, key: String): File?
     val dxfFile = File(dir, "$key.dxf")
     if (!metaFile.isFile || !dxfFile.isFile || dxfFile.length() < 64L) return null
     val metadata = runCatching { JSONObject(metaFile.readText()) }.getOrNull() ?: return null
+    val (_, expectedMtime, expectedSha) = sourceFingerprint(source)
+    val mtimeValid = expectedMtime < 0L || metadata.optLong("sourceMtime") == expectedMtime
+    val shaValid = expectedSha == null || metadata.optString("sourceSha") == expectedSha
     val valid = metadata.optString("schema") == WEB_CONVERSION_SCHEMA &&
+        metadata.optString("parserVersion") == WEB_CONVERSION_PARSER_VERSION &&
         metadata.optLong("sourceSize") == source.length() &&
-        metadata.optLong("sourceMtime") == source.lastModified() &&
+        mtimeValid &&
+        shaValid &&
         metadata.optLong("dxfBytes") == dxfFile.length()
     return if (valid) dxfFile else null
 }
@@ -1606,9 +1661,12 @@ private class WebDxfCacheStore(
                 tmp.delete()
             }
 
+            val sourceSha = sourceFingerprint(source).third
             val metadata = JSONObject().apply {
                 put("schema", WEB_CONVERSION_SCHEMA)
+                put("parserVersion", WEB_CONVERSION_PARSER_VERSION)
                 put("sourceName", source.name)
+                put("sourceSha", sourceSha)
                 put("sourceSize", source.length())
                 put("sourceMtime", source.lastModified())
                 put("dxfBytes", target.length())
@@ -1802,9 +1860,12 @@ private fun createDwgCanvasWebView(
     val encodedName = URLEncoder.encode(displayName, "UTF-8")
     val encodedKey = URLEncoder.encode(cacheKey, "UTF-8")
     val writerFlag = if (cacheWriterEnabled) "1" else "0"
+    val renderWorkerFlag =
+        if (ViewerPrefs.webRenderWorkerExperimental(context)) "1" else "0"
     webView.loadUrl(
         "https://appassets.androidplatform.net/index.html" +
-            "?embed=1&name=$encodedName&cacheKey=$encodedKey&cacheWriter=$writerFlag"
+            "?embed=1&name=$encodedName&cacheKey=$encodedKey" +
+            "&cacheWriter=$writerFlag&renderWorker=$renderWorkerFlag"
     )
     return webView
 }
