@@ -662,7 +662,10 @@ private fun friendly(t: Throwable): String {
 private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
     val context = LocalContext.current
     var ready by remember { mutableStateOf(false) }
+    var bridgeReady by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("正在读取图纸…") }
     var error by remember { mutableStateOf<String?>(null) }
+    var preparedFile by remember { mutableStateOf<File?>(null) }
     var panel by remember { mutableIntStateOf(0) }
     var measure by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -670,9 +673,17 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
     var layerCurrent by remember { mutableStateOf("") }
     var layouts by remember { mutableStateOf<List<String>>(emptyList()) }
     var activeLayout by remember { mutableStateOf("") }
+    val logs = remember { androidx.compose.runtime.mutableStateListOf<String>() }
     val webRef = remember { mutableStateOf<WebView?>(null) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val dwgFile = remember(path) { File(path) }
+    val sourceFile = remember(path) { File(path) }
+
+    fun appendLog(message: String) {
+        val line = message.take(500)
+        logs.add(line)
+        if (logs.size > 24) logs.removeAt(0)
+        Log.i("SheetpadWeb", line)
+    }
 
     fun evalString(script: String, onValue: (String?) -> Unit = {}) {
         val web = webRef.value ?: return
@@ -713,7 +724,21 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
         }
     }
 
-    // 初始空库也有 0 图层，必须等模型空间实体进入数据库后再撤加载遮罩；
+    LaunchedEffect(path) {
+        status = "正在读取图纸…"
+        val result = withContext(Dispatchers.IO) {
+            runCatching { prepareWebDwgCache(context, sourceFile) }
+        }
+        result.onSuccess {
+            preparedFile = it
+            status = "正在启动 CAD 内核…"
+            appendLog("dwg cache ready: ${it.length()} bytes")
+        }.onFailure {
+            error = "无法读取图纸文件：${it.message ?: "文件不存在或没有读取权限"}"
+        }
+    }
+
+    // 初始空库也有 0 图层，必须等模型空间实体进入数据库后再撤底部进度；
     // 文档激活事件会唤醒一次轮询，常规轮询作为事件未触发时的兜底。
     fun pollUntilDocumentReady() {
         if (ready || error != null) return
@@ -724,9 +749,11 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
             val jsReady = json?.optBoolean("ready", false) ?: false
             if (jsReady || entityCount > 0) {
                 ready = true
+                status = ""
                 refreshLayers()
                 refreshLayouts()
             } else {
+                status = "正在解析 DWG，大图可能需要数十秒…"
                 mainHandler.postDelayed({ pollUntilDocumentReady() }, 700)
             }
         }
@@ -758,29 +785,49 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
         }
     }
 
-    CanvasShell(onBack = onBack, actions = emptyList()) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { context ->
-                createDwgCanvasWebView(
-                    context = context,
-                    file = dwgFile,
-                    displayName = name,
-                    onBridgeReady = { pollUntilDocumentReady() },
-                    onDocumentActivated = { pollUntilDocumentReady() },
-                    onError = { message -> error = message },
-                    onCreated = { web -> webRef.value = web }
-                )
-            }
-        )
-
-        if (error == null && !ready) {
-            Veil("正在解析 DWG，大图可能需要数十秒…")
+    CanvasShell(
+        onBack = onBack,
+        actions = emptyList(),
+        progress = if (error == null && !ready) -1f else null,
+        progressLabel = if (error == null && !ready) status else null
+    ) {
+        val dwg = preparedFile
+        if (dwg != null && error == null) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { webContext ->
+                    createDwgCanvasWebView(
+                        context = webContext,
+                        file = dwg,
+                        displayName = name,
+                        onBridgeReady = {
+                            bridgeReady = true
+                            pollUntilDocumentReady()
+                            mainHandler.postDelayed({
+                                if (!ready) {
+                                    ready = true
+                                    status = ""
+                                }
+                            }, 30_000)
+                        },
+                        onDocumentActivated = { pollUntilDocumentReady() },
+                        onLog = ::appendLog,
+                        onError = { message ->
+                            appendLog("error: $message")
+                            error = message
+                        },
+                        onCreated = { web -> webRef.value = web }
+                    )
+                }
+            )
+        } else if (error == null) {
+            Veil(status)
         }
 
         error?.let {
             WebDwgErrorPane(
                 message = it,
+                diagnostics = logs.joinToString("\n"),
                 onBack = onBack,
                 onUseNative = {
                     ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_NATIVE)
@@ -789,7 +836,7 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
             )
         }
 
-        if (ready && error == null) {
+        if (bridgeReady && error == null) {
             CadTools(
                 layerCount = layers.size,
                 measure = measure,
@@ -871,13 +918,15 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
 @Composable
 private fun WebDwgErrorPane(
     message: String,
+    diagnostics: String,
     onBack: () -> Unit,
     onUseNative: () -> Unit
 ) {
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 32.dp, vertical = 72.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -890,6 +939,21 @@ private fun WebDwgErrorPane(
             textAlign = TextAlign.Center,
             lineHeight = 19.sp
         )
+        if (diagnostics.isNotBlank()) {
+            Spacer(Modifier.height(14.dp))
+            Text(
+                diagnostics,
+                fontSize = 10.sp,
+                color = Color(0x8A97A3),
+                lineHeight = 15.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x660B1013))
+                    .border(androidx.compose.foundation.BorderStroke(1.dp, Color(0x14FFFFFF)), RoundedCornerShape(10.dp))
+                    .padding(10.dp)
+            )
+        }
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
@@ -915,6 +979,35 @@ private fun WebDwgErrorPane(
     }
 }
 
+/**
+ * 与已验证 demo 对齐：WebView 不直接读外部路径，而是先把文件放到应用缓存，
+ * 再由 /dwg/current 字节流返回。key 只使用路径/大小/修改时间，避免为了哈希再通读一遍大图。
+ */
+private fun prepareWebDwgCache(context: Context, source: File): File {
+    if (!source.isFile || source.length() <= 0L) {
+        throw java.io.FileNotFoundException(source.absolutePath)
+    }
+    val dir = File(context.cacheDir, "web-dwg").apply { mkdirs() }
+    val fingerprint = "${source.absolutePath}|${source.length()}|${source.lastModified()}"
+    val key = MessageDigest.getInstance("SHA-1")
+        .digest(fingerprint.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+    val target = File(dir, "$key.dwg")
+    if (target.isFile && target.length() == source.length()) return target
+
+    val tmp = File(dir, "$key.part")
+    source.inputStream().use { input ->
+        tmp.outputStream().use { output -> input.copyTo(output, 1 shl 16) }
+    }
+    if (!tmp.renameTo(target)) {
+        tmp.inputStream().use { input ->
+            target.outputStream().use { output -> input.copyTo(output, 1 shl 16) }
+        }
+        tmp.delete()
+    }
+    return target
+}
+
 private fun decodeJsString(raw: String?): String? {
     if (raw == null || raw == "null") return null
     return runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: raw
@@ -927,6 +1020,7 @@ private fun createDwgCanvasWebView(
     displayName: String,
     onBridgeReady: () -> Unit,
     onDocumentActivated: () -> Unit,
+    onLog: (String) -> Unit,
     onError: (String) -> Unit,
     onCreated: (WebView) -> Unit
 ): WebView {
@@ -939,15 +1033,16 @@ private fun createDwgCanvasWebView(
         domStorageEnabled = true
         allowFileAccess = false
         allowContentAccess = false
-        mediaPlaybackRequiresUserGesture = true
+        mediaPlaybackRequiresUserGesture = false
         cacheMode = WebSettings.LOAD_DEFAULT
     }
     webView.webChromeClient = object : WebChromeClient() {
         override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-            Log.i(
-                "SheetpadWeb",
-                "${consoleMessage.message()} @${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}"
-            )
+            val line = "${consoleMessage.message()} @${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}"
+            Log.i("SheetpadWeb", line)
+            if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                onLog("js: ${consoleMessage.message()}")
+            }
             return true
         }
     }
@@ -963,6 +1058,12 @@ private fun createDwgCanvasWebView(
         }
 
         @JavascriptInterface
+        fun onLog(level: String?, message: String?) {
+            val text = message?.takeIf { it.isNotBlank() } ?: return
+            webView.post { onLog("${level ?: "log"}: $text") }
+        }
+
+        @JavascriptInterface
         fun onError(message: String?) {
             webView.post { onError(message?.takeIf { it.isNotBlank() } ?: "图纸解析失败") }
         }
@@ -970,17 +1071,24 @@ private fun createDwgCanvasWebView(
 
     val assetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/dwg/") {
-            if (!file.isFile) {
+            if (!file.isFile || file.length() <= 0L) {
                 WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
             } else {
-                WebResourceResponse(
-                    "application/octet-stream",
-                    null,
-                    200,
-                    "OK",
-                    mapOf("Cache-Control" to "no-store"),
-                    FileInputStream(file)
-                )
+                runCatching {
+                    WebResourceResponse(
+                        "application/octet-stream",
+                        null,
+                        200,
+                        "OK",
+                        mapOf("Cache-Control" to "no-store"),
+                        FileInputStream(file)
+                    )
+                }.getOrElse { failure ->
+                    webView.post {
+                        onError("图纸字节流读取失败：${failure.message ?: failure.javaClass.simpleName}")
+                    }
+                    WebResourceResponse("text/plain", "utf-8", 500, "Error", null, null)
+                }
             }
         }
         .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(context))
