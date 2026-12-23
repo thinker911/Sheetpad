@@ -660,6 +660,7 @@ private fun friendly(t: Throwable): String {
  */
 @Composable
 private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
+    val context = LocalContext.current
     var ready by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var panel by remember { mutableIntStateOf(0) }
@@ -712,20 +713,21 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
         }
     }
 
-    // mlightcad 的文档对象会先于 DWG 解析完成出现；不能桥一挂上就撤掉加载遮罩，
-    // 否则 20MB 图纸会表现为长时间黑屏、像“打不开”。等图层表真正有数据再进入可操作态。
-    fun pollUntilLayersReady() {
+    // 初始空库也有 0 图层，必须等模型空间实体进入数据库后再撤加载遮罩；
+    // 文档激活事件会唤醒一次轮询，常规轮询作为事件未触发时的兜底。
+    fun pollUntilDocumentReady() {
         if (ready || error != null) return
-        evalString("window.Sheetpad?.getLayers?.()") { jsonText ->
+        evalString("window.Sheetpad?.getOpenState?.()") { jsonText ->
             if (ready || error != null) return@evalString
             val json = jsonText?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val count = json?.optJSONArray("layers")?.length() ?: 0
-            if (count > 0) {
+            val entityCount = json?.optInt("entities", 0) ?: 0
+            val jsReady = json?.optBoolean("ready", false) ?: false
+            if (jsReady || entityCount > 0) {
                 ready = true
                 refreshLayers()
                 refreshLayouts()
             } else {
-                mainHandler.postDelayed({ pollUntilLayersReady() }, 600)
+                mainHandler.postDelayed({ pollUntilDocumentReady() }, 700)
             }
         }
     }
@@ -764,7 +766,8 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
                     context = context,
                     file = dwgFile,
                     displayName = name,
-                    onReady = { pollUntilLayersReady() },
+                    onBridgeReady = { pollUntilDocumentReady() },
+                    onDocumentActivated = { pollUntilDocumentReady() },
                     onError = { message -> error = message },
                     onCreated = { web -> webRef.value = web }
                 )
@@ -775,7 +778,16 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
             Veil("正在解析 DWG，大图可能需要数十秒…")
         }
 
-        error?.let { ErrorPane(message = it, onBack = onBack) }
+        error?.let {
+            WebDwgErrorPane(
+                message = it,
+                onBack = onBack,
+                onUseNative = {
+                    ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_NATIVE)
+                    (context as? android.app.Activity)?.recreate()
+                }
+            )
+        }
 
         if (ready && error == null) {
             CadTools(
@@ -856,6 +868,53 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
     }
 }
 
+@Composable
+private fun WebDwgErrorPane(
+    message: String,
+    onBack: () -> Unit,
+    onUseNative: () -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("Web 内核未能打开图纸", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            message,
+            fontSize = 12.5.sp,
+            color = Palette.sub,
+            textAlign = TextAlign.Center,
+            lineHeight = 19.sp
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(androidx.compose.foundation.BorderStroke(1.dp, Color(0x29FFFFFF)), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onBack)
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Text("返回", fontSize = 13.sp, color = Color(0xFFC7D3D9))
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Palette.accentSoft)
+                    .border(androidx.compose.foundation.BorderStroke(1.dp, Palette.accentLine), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onUseNative)
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Text("切原生重开", fontSize = 13.sp, color = Palette.accentText)
+            }
+        }
+    }
+}
+
 private fun decodeJsString(raw: String?): String? {
     if (raw == null || raw == "null") return null
     return runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: raw
@@ -866,7 +925,8 @@ private fun createDwgCanvasWebView(
     context: Context,
     file: File,
     displayName: String,
-    onReady: () -> Unit,
+    onBridgeReady: () -> Unit,
+    onDocumentActivated: () -> Unit,
     onError: (String) -> Unit,
     onCreated: (WebView) -> Unit
 ): WebView {
@@ -893,8 +953,13 @@ private fun createDwgCanvasWebView(
     }
     webView.addJavascriptInterface(object {
         @JavascriptInterface
-        fun onReady() {
-            webView.post(onReady)
+        fun onBridgeReady() {
+            webView.post(onBridgeReady)
+        }
+
+        @JavascriptInterface
+        fun onDocumentActivated() {
+            webView.post(onDocumentActivated)
         }
 
         @JavascriptInterface
