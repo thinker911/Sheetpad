@@ -63,6 +63,8 @@ fun CanvasShell(
     onSwitchEngine: (() -> Unit)? = null,
     progress: Float? = null,
     progressLabel: String? = null,
+    // v1.2.06：返回按钮右侧的附加控件槽位（缓存方式入口）；为空时布局与旧版完全一致。
+    leftLeading: (@Composable () -> Unit)? = null,
     bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -80,18 +82,24 @@ fun CanvasShell(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             // v1.0.11：浮钮换成与底部工具条同一套深色胶囊底 + 天青图标
-            CircleButton(
-                onClick = onBack,
-                size = 42.dp,
-                background = SHELL_CHIP_BG,
-                borderColor = SHELL_CHIP_LINE
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    painterResource(R.drawable.ic_back),
-                    contentDescription = "返回",
-                    tint = Palette.accent,
-                    modifier = Modifier.size(20.dp)
-                )
+                CircleButton(
+                    onClick = onBack,
+                    size = 42.dp,
+                    background = SHELL_CHIP_BG,
+                    borderColor = SHELL_CHIP_LINE
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_back),
+                        contentDescription = "返回",
+                        tint = Palette.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                leftLeading?.invoke()
             }
 
             if (onSwitchEngine != null || actions.isNotEmpty()) {

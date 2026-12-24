@@ -1417,6 +1417,31 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
     // 长告警（例如天正对象缺失）挂在图层/布局面板底部，不抢提示条的位置
     var warnText by remember { mutableStateOf<String?>(null) }
 
+    // v1.2.06：返回旁缓存方式图标。仅 DWG 链路存在极速/Web 转换缓存；磁盘探测到任一才显示。
+    val isDwg = name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)
+    var cacheKinds by remember { mutableStateOf(0) }
+    LaunchedEffect(path) {
+        if (!isDwg) return@LaunchedEffect
+        cacheKinds = withContext(Dispatchers.IO) { probeDwgCacheKinds(context, File(path)) }
+    }
+    val switchCacheKind: (Int) -> Unit = { kind ->
+        when (kind) {
+            WebDwgShellActivity.KIND_NATIVE -> note = "当前为原生缓存"
+            WebDwgShellActivity.KIND_ACEX, WebDwgShellActivity.KIND_WEB -> {
+                ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
+                context.startActivity(
+                    WebDwgShellActivity.intent(
+                        context = context,
+                        file = File(path),
+                        name = name,
+                        disableAcex = kind == WebDwgShellActivity.KIND_WEB
+                    )
+                )
+                (context as? android.app.Activity)?.finish()
+            }
+        }
+    }
+
     LaunchedEffect(path) {
         val file = File(path)
         progress = -1f
@@ -1527,6 +1552,18 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                 ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
                 context.startActivity(WebDwgShellActivity.intent(context, File(path), name))
                 (context as? android.app.Activity)?.finish()
+            }
+        } else {
+            null
+        },
+        leftLeading = if (isDwg && cacheKinds != 0) {
+            {
+                CacheKindEntry(
+                    kinds = cacheKinds,
+                    current = WebDwgShellActivity.KIND_NATIVE,
+                    onSelect = switchCacheKind,
+                    onSingle = switchCacheKind
+                )
             }
         } else {
             null
@@ -1658,10 +1695,14 @@ private fun collectLayers(doc: CadDocument?): List<CadLayer> {
 
 /**
  * v1.2.05：返回按钮旁的“当前缓存方式”入口。
- * 无缓存（kinds=0）时不显示；存在两种及以上缓存时点击弹出选择，仅一种时交由调用方轻提示。
+ * 无缓存（kinds=0）时不显示；存在两种及以上缓存时点击弹出选择，仅一种时交由调用方处理。
+ *
+ * v1.2.06：改为 internal 供原生 [CadScreen] 的 CanvasShell 复用。current 表示当前查看内核，
+ * 允许它不在 kinds 中（例如原生实时解析、尚未落 model.bin）：图标仍按当前内核显示，
+ * 但菜单只对 kinds 内且与 current 相同的项打勾。
  */
 @Composable
-private fun CacheKindEntry(
+internal fun CacheKindEntry(
     kinds: Int,
     current: Int,
     onSelect: (Int) -> Unit,
@@ -1669,13 +1710,16 @@ private fun CacheKindEntry(
 ) {
     if (kinds == 0) return
     var expanded by remember { mutableStateOf(false) }
-    val active = current.takeIf { it and kinds != 0 } ?: Integer.lowestOneBit(kinds)
-    val icon = when (active) {
+    val known = current == WebDwgShellActivity.KIND_ACEX ||
+        current == WebDwgShellActivity.KIND_WEB ||
+        current == WebDwgShellActivity.KIND_NATIVE
+    val iconKind = if (known) current else Integer.lowestOneBit(kinds)
+    val icon = when (iconKind) {
         WebDwgShellActivity.KIND_NATIVE -> R.drawable.ic_sp_chip
         WebDwgShellActivity.KIND_WEB -> R.drawable.ic_sp_layers_doc
         else -> R.drawable.ic_sp_bolt
     }
-    val tint = when (active) {
+    val tint = when (iconKind) {
         WebDwgShellActivity.KIND_NATIVE -> Color(0xFF5FD39A)
         WebDwgShellActivity.KIND_WEB -> Color(0xFFE7B36A)
         else -> Color(0xFF1FA8E4)
@@ -1694,7 +1738,12 @@ private fun CacheKindEntry(
                     RoundedCornerShape(21.dp)
                 )
                 .clickable {
-                    if (Integer.bitCount(kinds) >= 2) expanded = true else onSingle(active)
+                    if (Integer.bitCount(kinds) >= 2) {
+                        expanded = true
+                    } else {
+                        // 单项时回调实际存在的那一种缓存，而不是可能未落盘的当前内核。
+                        onSingle(Integer.lowestOneBit(kinds))
+                    }
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -1720,19 +1769,19 @@ private fun CacheKindEntry(
             if (kinds and WebDwgShellActivity.KIND_ACEX != 0) {
                 CacheMenuRow(
                     WebDwgShellActivity.KIND_ACEX, "极速缓存",
-                    R.drawable.ic_sp_bolt, Color(0xFF1FA8E4), active
+                    R.drawable.ic_sp_bolt, Color(0xFF1FA8E4), current
                 ) { expanded = false; onSelect(it) }
             }
             if (kinds and WebDwgShellActivity.KIND_WEB != 0) {
                 CacheMenuRow(
                     WebDwgShellActivity.KIND_WEB, "Web 转换缓存",
-                    R.drawable.ic_sp_layers_doc, Color(0xFFE7B36A), active
+                    R.drawable.ic_sp_layers_doc, Color(0xFFE7B36A), current
                 ) { expanded = false; onSelect(it) }
             }
             if (kinds and WebDwgShellActivity.KIND_NATIVE != 0) {
                 CacheMenuRow(
                     WebDwgShellActivity.KIND_NATIVE, "原生缓存",
-                    R.drawable.ic_sp_chip, Color(0xFF5FD39A), active
+                    R.drawable.ic_sp_chip, Color(0xFF5FD39A), current
                 ) { expanded = false; onSelect(it) }
             }
         }
@@ -2448,6 +2497,15 @@ private const val ACEX_MANIFEST_FILE = "drawing.acex.json"
 /** 包结构/内核算子变化时改这个值，旧包自动失效，回到 DWG 链路重新生成。v1.2.0：v1.1.5 旧包曾致真机空白，提升到 2。 */
 private const val ACEX_PACKAGE_SCHEMA = "acex-view-2"
 
+/** v1.2.06：ACEX 只读控制器硬编码缩放速度，响应文本层统一替换为与完整 Web 一致的 0.7。 */
+private const val ACEX_ZOOM_FROM = "zoomSpeed=5"
+private const val ACEX_ZOOM_TO = "zoomSpeed=0.7"
+/** 只对小于该体积的外链 JS 做整读替换（viewer-runtime 约 1.7MB），更大的脚本走文件流。 */
+private const val ACEX_RUNTIME_PATCH_MAX_BYTES = 6L * 1024 * 1024
+
+private fun patchAcexZoom(text: String): String =
+    if (text.contains(ACEX_ZOOM_FROM)) text.replace(ACEX_ZOOM_FROM, ACEX_ZOOM_TO) else text
+
 /**
  * ACEX 只读运行时没有我们的 Sheetpad 桥。原生只关心"能不能看了"，
  * 这里补一个最小壳：状态立刻返回 drawable，导出类调用直接拒绝。
@@ -2547,6 +2605,32 @@ private fun findConvertedDxf(context: Context, source: File, key: String): File?
         shaValid &&
         metadata.optLong("dxfBytes") == dxfFile.length()
     return if (valid) dxfFile else null
+}
+
+/**
+ * v1.2.06：原生查看页返回旁缓存图标的磁盘探测，位掩码与
+ * [WebDwgShellActivity.KIND_ACEX]/KIND_WEB/KIND_NATIVE 一致。
+ * ACEX/Web 仅存在于 DWG 链路；原生 model.bin 只在库内 64 位 SHA 文件名下可直接对应。
+ */
+private fun probeDwgCacheKinds(context: Context, source: File): Int {
+    var mask = 0
+    runCatching {
+        val key = webSourceKey(source)
+        if (findConvertedDxf(context, source, key) != null) {
+            mask = mask or WebDwgShellActivity.KIND_WEB
+        }
+        if (WebAcexStore.has(context, key)) {
+            mask = mask or WebDwgShellActivity.KIND_ACEX
+        }
+    }
+    val sha = source.nameWithoutExtension
+        .takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+    if (sha != null &&
+        runCatching { DerivedCache(context).has(sha) }.getOrDefault(false)
+    ) {
+        mask = mask or WebDwgShellActivity.KIND_NATIVE
+    }
+    return mask
 }
 
 private fun copySourceToWebCache(context: Context, source: File, key: String): File {
@@ -3335,12 +3419,16 @@ private fun createDwgCanvasWebView(
                 )
                 runCatching {
                     // viewer.html 注入 Sheetpad 皮肤/中文化；几何块保持文件流，不整读内存。
-                    val stream = if (target.name == ACEX_VIEWER_FILE) {
-                        val raw = target.readBytes()
-                        val inject = acexInjectBytes
-                        if (inject != null && inject.isNotEmpty()) {
-                            var html = String(raw, Charsets.UTF_8)
-                            if (!html.contains("data-sheetpad-acex-skin")) {
+                    val stream = when {
+                        target.name == ACEX_VIEWER_FILE -> {
+                            var html = String(target.readBytes(), Charsets.UTF_8)
+                            // v1.2.06：ACEX 只读控制器硬编码 zoomSpeed=5，运行时对象不可达，
+                            // 直接在响应文本里降到与完整 Web 一致的 0.7（旧包实时生效，无需重新生成）。
+                            html = patchAcexZoom(html)
+                            val inject = acexInjectBytes
+                            if (inject != null && inject.isNotEmpty() &&
+                                !html.contains("data-sheetpad-acex-skin")
+                            ) {
                                 val snippet = String(inject, Charsets.UTF_8)
                                 // 手动按匹配区间拼接，避免 replace 把注入 JS 里的 $ 当成组引用。
                                 val headClose = Regex("(?i)</head>").find(html)
@@ -3362,11 +3450,21 @@ private fun createDwgCanvasWebView(
                                 }
                             }
                             ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
-                        } else {
-                            ByteArrayInputStream(raw)
                         }
-                    } else {
-                        FileInputStream(target)
+                        // runtime 若以外链 .js 提供，同样替换缩放常量；限制只处理文本脚本，wasm/gz 走文件流。
+                        target.name.endsWith(".js", ignoreCase = true) &&
+                            target.length() <= ACEX_RUNTIME_PATCH_MAX_BYTES -> {
+                            val raw = target.readBytes()
+                            val text = String(raw, Charsets.UTF_8)
+                            if (text.contains(ACEX_ZOOM_FROM)) {
+                                ByteArrayInputStream(
+                                    patchAcexZoom(text).toByteArray(Charsets.UTF_8)
+                                )
+                            } else {
+                                ByteArrayInputStream(raw)
+                            }
+                        }
+                        else -> FileInputStream(target)
                     }
                     WebResourceResponse(mime, "utf-8", 200, "OK", headers, stream)
                 }.getOrElse { failure ->

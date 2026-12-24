@@ -79,12 +79,12 @@ html,body{background:#0B1013 !important;}
 [data-sp-hide="axis"]{display:none !important;}
 
 /* v1.2.05：底部统一改用 Sheetpad 原生三键，隐藏 ACEX 自带的“缩放/图层/布局/设置”条。
-   :has 命中包裹底部条的 host，避免外层容器留下 padding/安全区空白；JS 再按运行时 DOM 补标记。 */
-.ml-ex-ui-toolbar.ml-ex-ui-toolbar-in-parent-bottom,
-.ml-ex-ui-toolbar-host [class*="toolbar-in-parent-bottom"],
-.ml-mobile-cmd,
+   v1.2.06：位置类可能加在 host 自身（不与 .ml-ex-ui-toolbar 同元素），改为按类名通配直接隐藏；
+   JS 再按“缩放/图层/布局/设置”文案聚类兜底，不依赖混淆类名。 */
+[class*="toolbar-in-parent-bottom"],
+.ml-ex-ui-toolbar-host:has([class*="toolbar-in-parent-bottom"]),
+.ml-mobile-bottom-nav,
 [data-sp-hide="bottombar"]{display:none !important;}
-.ml-ex-ui-toolbar-host:has([class*="toolbar-in-parent-bottom"]){display:none !important;}
 </style>
 <script data-sheetpad-acex-i18n="1">
 (function(){
@@ -346,23 +346,67 @@ html,body{background:#0B1013 !important;}
     }catch(e){tuneLog("scene tune error "+(e&&e.message));}
   }
 
-  // v1.2.05：隐藏 ACEX 底部工具条；类名混淆时按“贴底的 toolbar 容器”运行时打标，
-  // 并向上收掉只包裹工具条、不含画布的矮 host，避免残留安全区空白。
+  // v1.2.06：隐藏 ACEX 底部主导航（真机为“缩放/图层/布局/设置”四项）。
+  // 类名随版本/移动布局变化，.ml-mobile-cmd 还是命令输入条，因此除类名外，
+  // 再按“贴底矮容器内同时出现 >=3 个导航词”聚类定位；图纸文字在 canvas 内，不会被 DOM 遍历命中。
+  var BOTTOM_WORDS={
+    "缩放":1,"图层":1,"布局":1,"设置":1,
+    "Zoom":1,"Layers":1,"Layer":1,"Layouts":1,"Layout":1,"Settings":1
+  };
+  function markBottomHost(el){
+    if(!el||el.getAttribute("data-sp-hide")==="bottombar")return;
+    el.setAttribute("data-sp-hide","bottombar");
+    // 向上收掉只包裹工具条、不含画布的矮 host，避免残留安全区/padding 空白。
+    var p=el.parentElement, up=0;
+    while(p&&up<3){
+      var r=p.getBoundingClientRect();
+      if(r.height>0&&r.height<300&&!p.querySelector("canvas")){
+        p.setAttribute("data-sp-hide","bottombar");
+      }
+      p=p.parentElement;up++;
+    }
+  }
   function hideBottomToolbar(){
     try{
       var bar=document.querySelector('[class*="toolbar-in-parent-bottom"]')||
               document.querySelector(".ml-ex-ui-toolbar-in-parent-bottom")||
-              document.querySelector(".ml-mobile-cmd");
-      if(!bar)return;
-      bar.setAttribute("data-sp-hide","bottombar");
-      var p=bar.parentElement, up=0;
-      while(p&&up<3){
-        var r=p.getBoundingClientRect();
-        if(r.height>0&&r.height<240&&!p.querySelector("canvas")){
-          p.setAttribute("data-sp-hide","bottombar");
+              document.querySelector('[class*="mobile-bottom"]')||
+              document.querySelector('[class*="bottom-nav"]');
+      if(bar)markBottomHost(bar);
+
+      var h=window.innerHeight||document.documentElement.clientHeight;
+      var buckets=new Map();
+      var walker=document.createTreeWalker(document.body||document.documentElement,NodeFilter.SHOW_TEXT,null);
+      var node, guard=0;
+      while((node=walker.nextNode())&&guard++<4000){
+        var tx=(node.nodeValue||"").replace(/\s+/g,"");
+        if(!tx||tx.length>8||!BOTTOM_WORDS[tx])continue;
+        var leaf=node.parentElement;
+        if(!leaf)continue;
+        var lr=leaf.getBoundingClientRect();
+        if(lr.width===0||lr.height===0)continue;
+        // 向上找“贴底、矮、不含 canvas”的导航容器；取最高的满足者，让四个词聚到同一层。
+        var box=leaf, chosen=null, depth=0;
+        while(box&&depth<7){
+          var r=box.getBoundingClientRect();
+          var st=getComputedStyle(box);
+          var positioned=/fixed|absolute|sticky/.test(st.position);
+          var nearBottom=r.bottom>=h-30 ||
+            (positioned&&parseFloat(st.bottom||"99")<=30);
+          if(r.height>0&&r.height<280&&r.top>h*0.45&&nearBottom&&!box.querySelector("canvas")){
+            chosen=box;
+          }
+          box=box.parentElement;depth++;
         }
-        p=p.parentElement;up++;
+        if(chosen){
+          if(!buckets.has(chosen))buckets.set(chosen,new Set());
+          buckets.get(chosen).add(tx);
+        }
       }
+      buckets.forEach(function(words,el){
+        // 缩放/图层/布局/设置 至少命中 3 个不同词，避免误藏只含单个词的面板/气泡。
+        if(words.size>=3)markBottomHost(el);
+      });
     }catch(e){}
   }
   var lastInset=-1;
@@ -372,7 +416,8 @@ html,body{background:#0B1013 !important;}
               document.querySelector(".ml-ex-ui-toolbar-in-parent-bottom")||
               document.querySelector('[class*="toolbar-host"]');
       var inset=0;
-      if(bar){
+      // v1.2.06：底栏已被隐藏时不再为它预留避让高度。
+      if(bar&&!bar.closest("[data-sp-hide=\"bottombar\"]")){
         var r=bar.getBoundingClientRect();
         if(r.height>0)inset=Math.max(0,Math.round(window.innerHeight-r.top));
       }
