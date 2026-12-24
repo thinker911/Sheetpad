@@ -3,7 +3,6 @@ package com.sheetpad.app.viewer
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -94,6 +93,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -2457,37 +2457,6 @@ internal object WebAcexStore {
     }
 }
 
-/**
- * v1.1.14：wasm 必须给 WebView 一个真正的 200 + application/wasm。
- * 直接读 assets 里的文件，读不到就把原因写进诊断面板，避免只剩一句
- * "HTTP status code is not ok" 无线索。
- */
-private fun serveWasmAsset(
-    assets: AssetManager,
-    path: String,
-    onDiagnostic: (String) -> Unit
-): WebResourceResponse {
-    val relative = path.trimStart('/')
-    val stream = runCatching { assets.open(relative, AssetManager.ACCESS_STREAMING) }
-        .onFailure { failure ->
-            onDiagnostic(
-                "wasm open failed: /$relative (${failure.javaClass.simpleName}: ${failure.message})"
-            )
-        }
-        .getOrNull()
-        ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
-    val length = runCatching { assets.openFd(relative).use { it.length } }.getOrDefault(-1L)
-    onDiagnostic("wasm served: /$relative (${if (length >= 0) "$length bytes" else "streamed"}, application/wasm)")
-    return WebResourceResponse(
-        "application/wasm",
-        null,
-        200,
-        "OK",
-        mapOf("Cache-Control" to "no-store"),
-        stream
-    )
-}
-
 private fun createDwgCanvasWebView(
     context: Context,
     file: File,
@@ -2538,6 +2507,22 @@ private fun createDwgCanvasWebView(
             return true
         }
     }
+
+    // v1.1.15：wasm 字节。部分真机 WebView 经 shouldInterceptRequest 流式读 11MB
+    // Asset 会中途失败（emscripten 把真实异常吞成 "both async and sync fetching failed"）。
+    // 一次性读入内存：HTTP 拦截器走 ByteArray 响应，JS 还可经 Binder 分块桥直接取，
+    // 完全绕开资源加载链路。11MB 常驻可接受（WebView 自身占用远大于此）。
+    val wasmAssetPath = "assets/libredwg-web.wasm"
+    val wasmBytes: ByteArray? by lazy {
+        runCatching {
+            context.assets.open(wasmAssetPath).use { it.readBytes() }
+        }.onFailure { failure ->
+            webView.post {
+                onLog("wasm bridge load failed: ${failure.javaClass.simpleName}: ${failure.message}")
+            }
+        }.getOrNull()
+    }
+
     webView.addJavascriptInterface(object {
         @JavascriptInterface
         fun onBridgeReady() {
@@ -2625,6 +2610,19 @@ private fun createDwgCanvasWebView(
             if (!cacheWriterEnabled || key != cacheKey || cacheStore == null) return
             cacheStore.abort(key, reason)
         }
+
+        /** v1.1.15：wasm 字节分块下发，JS 侧组装后直接喂给 emscripten，绕开 HTTP 资源加载。 */
+        @JavascriptInterface
+        fun wasmSize(): Int = wasmBytes?.size ?: -1
+
+        @JavascriptInterface
+        fun wasmChunkBase64(offset: Int, length: Int): String {
+            val data = wasmBytes ?: return ""
+            if (offset < 0 || length <= 0 || offset >= data.size) return ""
+            val end = minOf(data.size, offset + length)
+            val chunk = data.copyOfRange(offset, end)
+            return android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP)
+        }
     }, "SheetpadNative")
 
     val acexRoot = File(context.filesDir, ACEX_DIR_NAME)
@@ -2684,12 +2682,39 @@ private fun createDwgCanvasWebView(
             }
         }
         .addPathHandler("/") { path ->
-            // v1.1.14：wasm 单独供给。之前统一交给 AssetsPathHandler，11.3MB 的 wasm 一旦读流失败
-            // 就回 404，页面报 "HTTP status code is not ok"，DWG 解析器 Aborted，画布全空。
+            // v1.1.14：wasm 单独给 application/wasm + 200；v1.1.15 改为整字节数组响应，
+            // 避免真机 WebView 流式读取 11MB Asset 中途失败。JS 还可走 SheetpadNative 分块桥。
             if (!path.endsWith(".wasm", ignoreCase = true)) {
-                assetsPathHandler.handle(path)
+                val response = assetsPathHandler.handle(path)
+                if (response == null) {
+                    WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
+                } else {
+                    if (response.statusCode >= 400) {
+                        webView.post { onLog("asset http ${response.statusCode}: $path") }
+                    }
+                    response
+                }
             } else {
-                serveWasmAsset(context.assets, path) { line -> webView.post { onLog(line) } }
+                val bytes = wasmBytes
+                if (bytes == null) {
+                    webView.post { onLog("wasm http unavailable: $path") }
+                    WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
+                } else {
+                    webView.post {
+                        onLog("wasm served: $path (${bytes.size} bytes, application/wasm)")
+                    }
+                    WebResourceResponse(
+                        "application/wasm",
+                        null,
+                        200,
+                        "OK",
+                        mapOf(
+                            "Cache-Control" to "no-store",
+                            "Access-Control-Allow-Origin" to "*"
+                        ),
+                        ByteArrayInputStream(bytes)
+                    )
+                }
             }
         }
         .build()
