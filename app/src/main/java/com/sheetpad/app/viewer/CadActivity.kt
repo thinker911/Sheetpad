@@ -13,6 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.PixelCopy
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.webkit.WebResourceRequest
@@ -172,19 +173,27 @@ class WebDwgShellActivity : ComponentActivity() {
         private const val EXTRA_NAME = "name"
         private const val EXTRA_FORCE_COMPAT_DWG = "forceCompatDwg"
         private const val EXTRA_DISABLE_ACEX = "disableAcex"
+        private const val EXTRA_INITIAL_PANEL = "initialPanel"
+
+        /** 缓存方式位掩码，与首页 CacheBadgeIcons / HomeViewModel 保持一致。 */
+        const val KIND_ACEX = 1
+        const val KIND_NATIVE = 2
+        const val KIND_WEB = 4
 
         fun intent(
             context: Context,
             file: File,
             name: String,
             forceCompatDwg: Boolean = false,
-            disableAcex: Boolean = false
+            disableAcex: Boolean = false,
+            initialPanel: String? = null
         ): Intent =
             Intent(context, WebDwgShellActivity::class.java)
                 .putExtra(EXTRA_PATH, file.absolutePath)
                 .putExtra(EXTRA_NAME, name)
                 .putExtra(EXTRA_FORCE_COMPAT_DWG, forceCompatDwg)
                 .putExtra(EXTRA_DISABLE_ACEX, disableAcex)
+                .putExtra(EXTRA_INITIAL_PANEL, initialPanel)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -209,6 +218,17 @@ class WebDwgShellActivity : ComponentActivity() {
     private var lastWebPhase = ""
     private var dxfCacheStore: WebDxfCacheStore? = null
     private var acexMode = false
+
+    /** v1.2.05：本文件当前可用的缓存方式位掩码，以及正在使用的那一种；0 表示暂无缓存。 */
+    private var availableCacheKinds by mutableStateOf(0)
+    private var currentCacheKind by mutableStateOf(0)
+
+    /** 从 ACEX 三键切回完整 Web 时要求自动展开的面板：layer/measure/layout。 */
+    private var initialPanel: String? = null
+    private var initialPanelApplied = false
+
+    /** 首帧前盖住 WebView 黑色硬件 surface 的同色垫层，ready 后随快照一起淡出。 */
+    private var loadingScrim: View? = null
 
     /** ACEX 网页底部工具条实测占位（dp），用于把完成提示停在工具条上方 3dp。 */
     private var acexChromeDp by mutableStateOf(0f)
@@ -249,6 +269,7 @@ class WebDwgShellActivity : ComponentActivity() {
         val name = intent.getStringExtra(EXTRA_NAME) ?: "drawing.dwg"
         forceCompatDwg = intent.getBooleanExtra(EXTRA_FORCE_COMPAT_DWG, false)
         disableAcex = intent.getBooleanExtra(EXTRA_DISABLE_ACEX, false)
+        initialPanel = intent.getStringExtra(EXTRA_INITIAL_PANEL)
         if (path.isNullOrBlank()) {
             finish()
             return
@@ -276,18 +297,34 @@ class WebDwgShellActivity : ComponentActivity() {
                         layouts = layouts,
                         activeLayout = activeLayout,
                         onBack = { finish() },
-                        onPanelLayer = { panel = if (panel == 1) 0 else 1 },
-                        onPanelMeasure = {
-                            val next = !measure
-                            measure = next
-                            evalString(
-                                if (next) "window.Sheetpad?.startMeasure?.()"
-                                else "window.Sheetpad?.clearMeasure?.()"
-                            )
+                        onPanelLayer = {
+                            // v1.2.05：ACEX 极速包的图层/测量/布局桥不可用，点三键直接带
+                            // disableAcex 切回完整 Web 内核，并在就绪后自动展开对应面板。
+                            if (acexMode) openFullWebWithPanel("layer")
+                            else panel = if (panel == 1) 0 else 1
                         },
-                        onPanelLayout = { panel = if (panel == 2) 0 else 2 },
+                        onPanelMeasure = {
+                            if (acexMode) {
+                                openFullWebWithPanel("measure")
+                            } else {
+                                val next = !measure
+                                measure = next
+                                evalString(
+                                    if (next) "window.Sheetpad?.startMeasure?.()"
+                                    else "window.Sheetpad?.clearMeasure?.()"
+                                )
+                            }
+                        },
+                        onPanelLayout = {
+                            if (acexMode) openFullWebWithPanel("layout")
+                            else panel = if (panel == 2) 0 else 2
+                        },
                         acexMode = acexMode,
                         acexChromeDp = acexChromeDp,
+                        cacheKinds = availableCacheKinds,
+                        currentCacheKind = currentCacheKind,
+                        onSelectCache = ::selectCacheKind,
+                        onCacheSingle = ::onCacheIconSingle,
                         onShare = { shareSourceFile() },
                         onClearMeasure = {
                             measure = false
@@ -358,6 +395,7 @@ class WebDwgShellActivity : ComponentActivity() {
                     cacheKey = prepared.key
                     cacheWriterEnabled = prepared.canWriteDxf
                     cacheHit = !prepared.canWriteDxf
+                    if (cacheHit) addCacheKind(KIND_WEB, asCurrent = true)
                     loadStartedAt = SystemClock.elapsedRealtime()
                     status = when {
                         cacheHit -> "正在读取 Web 转换缓存…"
@@ -368,10 +406,20 @@ class WebDwgShellActivity : ComponentActivity() {
                         mainHandler.post {
                             appendLog(message)
                             if (message.startsWith("dxf cache saved")) {
+                                addCacheKind(KIND_WEB, asCurrent = !acexMode)
                                 note = "Web 转换缓存已保存，下次可跳过 DWG 转换"
                             }
                         }
                     }
+                    // 原生派生缓存（model.bin）只在库内 64 位 SHA 文件名下可直接对应；
+                    // 命中后作为菜单第三项，点击走原有切原生链路。
+                    Thread({
+                        val sha = sourceFile?.nameWithoutExtension
+                            ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+                        val hasNative = sha != null &&
+                            runCatching { DerivedCache(applicationContext).has(sha) }.getOrDefault(false)
+                        if (hasNative) mainHandler.post { addCacheKind(KIND_NATIVE) }
+                    }, "sheetpad-native-cache-probe").start()
                     appendLog(
                         if (prepared.canWriteDxf) {
                             "dwg source ready: ${prepared.file.length()} bytes, compat=$forceCompatDwg"
@@ -419,6 +467,7 @@ class WebDwgShellActivity : ComponentActivity() {
             null
         }
         acexMode = acexPackage != null
+        if (acexMode) addCacheKind(KIND_ACEX, asCurrent = true)
         val web = createDwgCanvasWebView(
             context = this,
             file = file,
@@ -436,7 +485,11 @@ class WebDwgShellActivity : ComponentActivity() {
                 appendLog("document activated")
                 scheduleReadyCheck(300)
             },
-            onLog = ::appendLog,
+            onLog = { message ->
+                appendLog(message)
+                // v1.2.05：极速包本次固化成功，缓存菜单立即多出“极速缓存”，无需重进页面。
+                if (message.contains("package saved")) addCacheKind(KIND_ACEX)
+            },
             onChromeInset = { dp -> acexChromeDp = dp },
             onWasmFailed = { detail ->
                 appendLog("wasm unavailable: $detail")
@@ -479,6 +532,7 @@ class WebDwgShellActivity : ComponentActivity() {
                 } else {
                     error = message
                     hideFirstFrameSnapshot()
+                    hideLoadingScrim()
                     readyCheck?.let(mainHandler::removeCallbacks)
                 }
                 }
@@ -494,6 +548,21 @@ class WebDwgShellActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        // v1.2.05：WebView 首帧前是黑色硬件 surface，会在快照上下留空区露出近黑边。
+        // 在 WebView 之上、快照之下铺一层与图纸底色一致的垫层，首帧就绪后淡出移除。
+        val scrim = View(this).apply {
+            setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
+            isClickable = false
+            isFocusable = false
+        }
+        holder.addView(
+            scrim,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        loadingScrim = scrim
     }
 
     /**
@@ -526,6 +595,82 @@ class WebDwgShellActivity : ComponentActivity() {
         return true
     }
 
+    /** v1.2.05：登记一种已可用缓存；首个登记的类型作为当前方式。 */
+    private fun addCacheKind(kind: Int, asCurrent: Boolean = false) {
+        availableCacheKinds = availableCacheKinds or kind
+        if (asCurrent || currentCacheKind == 0) currentCacheKind = kind
+    }
+
+    private fun onCacheIconSingle(kind: Int) {
+        note = when (kind) {
+            KIND_ACEX -> "当前为极速缓存"
+            KIND_WEB -> "当前为 Web 转换缓存"
+            KIND_NATIVE -> "当前为原生缓存"
+            else -> null
+        }
+    }
+
+    /** 缓存选择菜单：在极速包 / 完整 Web / 原生之间重开。 */
+    private fun selectCacheKind(kind: Int) {
+        if (kind == currentCacheKind) return
+        when (kind) {
+            KIND_ACEX -> relaunchWeb(disableAcex = false)
+            KIND_WEB -> relaunchWeb(disableAcex = true)
+            KIND_NATIVE -> switchToNative()
+        }
+    }
+
+    /** ACEX 三键：切回完整 Web 内核并在首帧后展开指定面板。 */
+    private fun openFullWebWithPanel(panelName: String) {
+        relaunchWeb(disableAcex = true, initialPanel = panelName)
+    }
+
+    private fun relaunchWeb(disableAcex: Boolean, initialPanel: String? = null) {
+        val source = sourceFile ?: return
+        readyCheck?.let(mainHandler::removeCallbacks)
+        runCatching {
+            startActivity(
+                intent(
+                    this,
+                    source,
+                    displayName,
+                    forceCompatDwg = false,
+                    disableAcex = disableAcex,
+                    initialPanel = initialPanel
+                )
+            )
+        }
+        finish()
+    }
+
+    private fun switchToNative() {
+        ViewerPrefs.setDwgEngine(this, ViewerPrefs.ENGINE_NATIVE)
+        val source = sourceFile ?: return
+        startActivity(CadActivity.intent(this, source, displayName))
+        finish()
+    }
+
+    /** 从 ACEX 三键切回时，Web 首帧就绪后自动展开对应面板 / 进入测量。 */
+    private fun applyInitialPanelIfNeeded() {
+        val target = initialPanel ?: return
+        if (initialPanelApplied) return
+        initialPanelApplied = true
+        when (target) {
+            "layer" -> {
+                panel = 1
+                refreshLayers()
+            }
+            "layout" -> {
+                panel = 2
+                refreshLayouts()
+            }
+            "measure" -> {
+                measure = true
+                evalString("window.Sheetpad?.startMeasure?.()")
+            }
+        }
+    }
+
     /**
      * v1.1.0 首帧快照：上次渲染画面直接铺在 WebView 之上，等真场景首屏就绪再淡出。
      * 只做“感知秒开”，不影响任何解析与渲染逻辑；没有快照时行为与之前完全一致。
@@ -546,13 +691,15 @@ class WebDwgShellActivity : ComponentActivity() {
             contentDescription = null
         }
         val density = resources.displayMetrics.density
+        val insetTop = (SNAPSHOT_INSET_TOP_DP * density).toInt()
+        val insetBottom = (SNAPSHOT_INSET_BOTTOM_DP * density).toInt()
+        // v1.2.05：不再用上下 margin 把 ImageView 缩小（margin 区会露出 WebView 黑底）。
+        // View 全铺并用 padding 把图片压到画布中段，padding 区由自身 #0B1013 背景填满。
+        view.setPadding(0, insetTop, 0, insetBottom)
         val params = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
-        ).apply {
-            topMargin = (SNAPSHOT_INSET_TOP_DP * density).toInt()
-            bottomMargin = (SNAPSHOT_INSET_BOTTOM_DP * density).toInt()
-        }
+        )
         holder.addView(view, params)
         snapshotView = view
         if (cacheHit) status = "已显示上次画面，正在解析 Web 缓存 DXF…"
@@ -563,6 +710,14 @@ class WebDwgShellActivity : ComponentActivity() {
         val view = snapshotView ?: return
         snapshotView = null
         view.animate().alpha(0f).setDuration(240).withEndAction {
+            (view.parent as? ViewGroup)?.removeView(view)
+        }.start()
+    }
+
+    private fun hideLoadingScrim() {
+        val view = loadingScrim ?: return
+        loadingScrim = null
+        view.animate().alpha(0f).setDuration(220).withEndAction {
             (view.parent as? ViewGroup)?.removeView(view)
         }.start()
     }
@@ -738,11 +893,13 @@ class WebDwgShellActivity : ComponentActivity() {
         if (ready) return
         ready = true
         hideFirstFrameSnapshot()
+        hideLoadingScrim()
         status = ""
         appendLog("drawable first frame ready: $state")
         refreshLayers()
         refreshLayouts()
         refreshDiagnostics()
+        applyInitialPanelIfNeeded()
         val elapsedSeconds = if (loadStartedAt > 0L) {
             (SystemClock.elapsedRealtime() - loadStartedAt) / 1000.0
         } else {
@@ -889,7 +1046,11 @@ private fun WebDwgShellOverlay(
     onUseNative: () -> Unit,
     onShare: () -> Unit = {},
     acexMode: Boolean = false,
-    acexChromeDp: Float = 0f
+    acexChromeDp: Float = 0f,
+    cacheKinds: Int = 0,
+    currentCacheKind: Int = 0,
+    onSelectCache: (Int) -> Unit = {},
+    onCacheSingle: (Int) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -969,14 +1130,19 @@ private fun WebDwgShellOverlay(
                         .widthIn(max = 230.dp)
                 )
             }
-            Row(
+            // v1.2.05：顶栏改为叠放——左组（返回 + 缓存方式）、诊断相对整行居中、右组内核/更多。
+            Box(
                 Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .height(42.dp)
             ) {
+                Row(
+                    Modifier.align(Alignment.CenterStart),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 Box(
                     Modifier
                         .size(42.dp)
@@ -993,9 +1159,17 @@ private fun WebDwgShellOverlay(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+                CacheKindEntry(
+                    kinds = cacheKinds,
+                    current = currentCacheKind,
+                    onSelect = onSelectCache,
+                    onSingle = onCacheSingle
+                )
+                }
 
                 Box(
                     Modifier
+                        .align(Alignment.Center)
                         .height(42.dp)
                         .clip(RoundedCornerShape(21.dp))
                         .background(SHELL_CHIP_BG)
@@ -1008,6 +1182,7 @@ private fun WebDwgShellOverlay(
                 }
 
                 Row(
+                    Modifier.align(Alignment.CenterEnd),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -1150,9 +1325,10 @@ private fun WebDwgShellOverlay(
             }
         }
 
-        // ACEX 只读运行时自带底部工具条（缩放/测量/审阅/图层/布局），
-        // 这里不再叠一层原生工具，免得两套按钮上下堆着、而且原生按钮走不通它的桥。
-        if (ready && error == null && !acexMode) {
+        // v1.2.05：ACEX 极速包也显示统一的原生三键（图层/测量/布局）。其桥接不完整，
+        // 点击由 Activity 带 disableAcex 切回完整 Web 并自动展开面板，因此这里不在 ACEX
+        // 下挂载依赖 Web 数据的图层/布局面板。
+        if (ready && error == null) {
             CadTools(
                 layerCount = layers.size,
                 measure = measure,
@@ -1164,41 +1340,35 @@ private fun WebDwgShellOverlay(
                 onClearMeasure = onClearMeasure
             )
 
-            when (panel) {
-                1 -> LayerPanel(
-                    layers = layers,
-                    current = layerCurrent,
-                    onToggle = onToggleLayer,
-                    onPick = onPickLayer
-                )
-
-                2 -> {
-                    val labels = layouts.associateWith { if (it == "Model") "模型" else it }
-                    val rows = layouts.map { (labels[it] ?: it) to -1 }
-                    LayoutPanel(
-                        rows = rows,
-                        current = labels[activeLayout] ?: activeLayout,
-                        showCounts = false,
-                        onPick = onPickLayout
+            if (!acexMode) {
+                when (panel) {
+                    1 -> LayerPanel(
+                        layers = layers,
+                        current = layerCurrent,
+                        onToggle = onToggleLayer,
+                        onPick = onPickLayer
                     )
+
+                    2 -> {
+                        val labels = layouts.associateWith { if (it == "Model") "模型" else it }
+                        val rows = layouts.map { (labels[it] ?: it) to -1 }
+                        LayoutPanel(
+                            rows = rows,
+                            current = labels[activeLayout] ?: activeLayout,
+                            showCounts = false,
+                            onPick = onPickLayout
+                        )
+                    }
                 }
             }
         }
 
         localNote?.let { text ->
-            // v1.2.02：提示不能压在底部功能胶囊上。ACEX 工具条是网页 DOM，高度由前端实测回传；
-            // 普通 Web 原生工具区用固定避让；均在功能条上方再留 3dp。
-            val noteModifier = if (acexMode) {
-                val chrome = (if (acexChromeDp > 0f) acexChromeDp else 92f).dp
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = chrome + 3.dp)
-            } else {
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 96.dp)
-            }
+            // v1.2.05：ACEX 自带网页工具条已隐藏，底部统一为原生三键，提示条用同一避让高度。
+            val noteModifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 96.dp)
             Box(noteModifier) {
                 MessagePill(text)
             }
@@ -1483,6 +1653,132 @@ private fun collectLayers(doc: CadDocument?): List<CadLayer> {
     for (e in d.entities) count[e.layer] = (count[e.layer] ?: 0) + 1
     return d.layers.values.sortedWith(
         compareByDescending<CadLayer> { count[it.name] ?: 0 }.thenBy { it.name }
+    )
+}
+
+/**
+ * v1.2.05：返回按钮旁的“当前缓存方式”入口。
+ * 无缓存（kinds=0）时不显示；存在两种及以上缓存时点击弹出选择，仅一种时交由调用方轻提示。
+ */
+@Composable
+private fun CacheKindEntry(
+    kinds: Int,
+    current: Int,
+    onSelect: (Int) -> Unit,
+    onSingle: (Int) -> Unit
+) {
+    if (kinds == 0) return
+    var expanded by remember { mutableStateOf(false) }
+    val active = current.takeIf { it and kinds != 0 } ?: Integer.lowestOneBit(kinds)
+    val icon = when (active) {
+        WebDwgShellActivity.KIND_NATIVE -> R.drawable.ic_sp_chip
+        WebDwgShellActivity.KIND_WEB -> R.drawable.ic_sp_layers_doc
+        else -> R.drawable.ic_sp_bolt
+    }
+    val tint = when (active) {
+        WebDwgShellActivity.KIND_NATIVE -> Color(0xFF5FD39A)
+        WebDwgShellActivity.KIND_WEB -> Color(0xFFE7B36A)
+        else -> Color(0xFF1FA8E4)
+    }
+    Box {
+        Box(
+            Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(21.dp))
+                .background(if (expanded) Color(0xF21B3A48) else SHELL_CHIP_BG)
+                .border(
+                    androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (expanded) Palette.accentLine else SHELL_CHIP_LINE
+                    ),
+                    RoundedCornerShape(21.dp)
+                )
+                .clickable {
+                    if (Integer.bitCount(kinds) >= 2) expanded = true else onSingle(active)
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painterResource(icon),
+                contentDescription = "缓存方式",
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .width(218.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFA10161B))
+                .border(
+                    androidx.compose.foundation.BorderStroke(1.dp, Color(0x1AFFFFFF)),
+                    RoundedCornerShape(12.dp)
+                )
+        ) {
+            if (kinds and WebDwgShellActivity.KIND_ACEX != 0) {
+                CacheMenuRow(
+                    WebDwgShellActivity.KIND_ACEX, "极速缓存",
+                    R.drawable.ic_sp_bolt, Color(0xFF1FA8E4), active
+                ) { expanded = false; onSelect(it) }
+            }
+            if (kinds and WebDwgShellActivity.KIND_WEB != 0) {
+                CacheMenuRow(
+                    WebDwgShellActivity.KIND_WEB, "Web 转换缓存",
+                    R.drawable.ic_sp_layers_doc, Color(0xFFE7B36A), active
+                ) { expanded = false; onSelect(it) }
+            }
+            if (kinds and WebDwgShellActivity.KIND_NATIVE != 0) {
+                CacheMenuRow(
+                    WebDwgShellActivity.KIND_NATIVE, "原生缓存",
+                    R.drawable.ic_sp_chip, Color(0xFF5FD39A), active
+                ) { expanded = false; onSelect(it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CacheMenuRow(
+    kind: Int,
+    label: String,
+    iconRes: Int,
+    tint: Color,
+    activeKind: Int,
+    onPick: (Int) -> Unit
+) {
+    val active = kind == activeKind
+    androidx.compose.material3.DropdownMenuItem(
+        text = {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painterResource(iconRes),
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    label,
+                    fontSize = 13.5.sp,
+                    color = if (active) Palette.accent else Palette.text
+                )
+                if (active) {
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "✓",
+                        color = Palette.accent,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        },
+        onClick = { onPick(kind) }
     )
 }
 
