@@ -138,10 +138,20 @@ class CadActivity : ComponentActivity() {
  * 解析期间不做 30 秒假就绪，避免把“仍在解析/桥未回调”显示成空白画布。
  */
 /**
- * ACEX 只读运行时总开关。
- * 真机反馈：命中 ACEX 包后画布空白、且首屏不再出图；关掉后走原 DWG/DXF 链路。
+ * ACEX 预渲染极速包总开关（v1.2.0 重新启用）。
+ *
+ * v1.1.5 曾因真机“命中 ACEX 包后空白”整体关闭。v1.2.0 的保护措施：
+ *  - 只对大 DWG（≥ [ACEX_MIN_SOURCE_BYTES]）生成/命中，小图继续走已验证的 WASM→DXF 链路；
+ *  - /acex 资源补全 MIME，viewer.html 注入统一皮肤；
+ *  - 主文档/几何块加载失败、渲染进程死亡或运行时致命错误时删包并自动回退普通 Web 打开一次。
  */
-private const val ACEX_ENABLED = false
+private const val ACEX_ENABLED = true
+
+/** 小于该体积的 DWG 不生成/不命中 ACEX，维持 v1.1.15 的转换缓存链路。 */
+private const val ACEX_MIN_SOURCE_BYTES = 8L * 1024 * 1024
+
+/** 源文件大于该体积时不再调度延迟 dxfOut（20MB 图 dxfOut 约 111MB，序列化必被缓存上限拒绝且白卡数秒）。 */
+private const val DXF_DELAYED_EXPORT_MAX_SOURCE_BYTES = 6L * 1024 * 1024
 
 class WebDwgShellActivity : ComponentActivity() {
 
@@ -149,12 +159,20 @@ class WebDwgShellActivity : ComponentActivity() {
         private const val EXTRA_PATH = "path"
         private const val EXTRA_NAME = "name"
         private const val EXTRA_FORCE_COMPAT_DWG = "forceCompatDwg"
+        private const val EXTRA_DISABLE_ACEX = "disableAcex"
 
-        fun intent(context: Context, file: File, name: String, forceCompatDwg: Boolean = false): Intent =
+        fun intent(
+            context: Context,
+            file: File,
+            name: String,
+            forceCompatDwg: Boolean = false,
+            disableAcex: Boolean = false
+        ): Intent =
             Intent(context, WebDwgShellActivity::class.java)
                 .putExtra(EXTRA_PATH, file.absolutePath)
                 .putExtra(EXTRA_NAME, name)
                 .putExtra(EXTRA_FORCE_COMPAT_DWG, forceCompatDwg)
+                .putExtra(EXTRA_DISABLE_ACEX, disableAcex)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -172,6 +190,9 @@ class WebDwgShellActivity : ComponentActivity() {
     // v1.1.14：libredwg 的 wasm 起不来时（WASM 取不到 / Aborted），自动改走原生转 DXF 的兼容路径，
     // 不再把一张空画布丢给用户。只重试一次，避免来回重启。
     private var wasmFallbackUsed = false
+    // v1.2.0：ACEX 极速包加载失败时删包回退普通 Web 链路，只重试一次，避免再次白屏。
+    private var acexFallbackUsed = false
+    private var disableAcex = false
     private var loadStartedAt = 0L
     private var lastWebPhase = ""
     private var dxfCacheStore: WebDxfCacheStore? = null
@@ -199,6 +220,7 @@ class WebDwgShellActivity : ComponentActivity() {
         val path = intent.getStringExtra(EXTRA_PATH)
         val name = intent.getStringExtra(EXTRA_NAME) ?: "drawing.dwg"
         forceCompatDwg = intent.getBooleanExtra(EXTRA_FORCE_COMPAT_DWG, false)
+        disableAcex = intent.getBooleanExtra(EXTRA_DISABLE_ACEX, false)
         if (path.isNullOrBlank()) {
             finish()
             return
@@ -352,12 +374,17 @@ class WebDwgShellActivity : ComponentActivity() {
         forceCompatDwg: Boolean
     ) {
         if (webView != null) return
-        // v1.1.5：ACEX 只读运行时在真机上"第二次打开不出图"，先整体关掉回到已知可用的
-        // DWG/DXF 路径。包文件与写入逻辑都保留，等真机验证过首帧再打开。
-        val acexPackage = if (ACEX_ENABLED && WebAcexStore.has(applicationContext, cacheKey)) {
-            appendLog("acex cache hit")
+        // v1.2.0：ACEX 极速包仅对大 DWG 启用；小图走 v1.1.15 已验证的转换/DXF 缓存链路。
+        // disableAcex 是坏包自动回退时带的一次性标志，避免删包重启后再次命中。
+        val sourceSize = sourceFile?.length() ?: file.length()
+        val acexEligible = ACEX_ENABLED &&
+            !disableAcex &&
+            sourceSize >= ACEX_MIN_SOURCE_BYTES
+        val acexPackage = if (acexEligible && WebAcexStore.has(applicationContext, cacheKey)) {
+            appendLog("acex cache hit (source=${sourceSize / 1024 / 1024}MB)")
             WebAcexStore.dir(applicationContext, cacheKey)
         } else {
+            if (disableAcex) appendLog("acex skipped: fallback open without acex")
             null
         }
         acexMode = acexPackage != null
@@ -399,6 +426,9 @@ class WebDwgShellActivity : ComponentActivity() {
             },
             onError = { message ->
                 appendLog("error: $message")
+                if (fallbackFromAcex(message)) {
+                    // 已删坏包并带 disableAcex 重启回普通 Web 链路，不再走 DXF/错误页分支
+                } else {
                 val source = sourceFile
                 val key = cacheKey
                 if (cacheHit && !cacheFallbackUsed && source != null && key != null) {
@@ -419,6 +449,7 @@ class WebDwgShellActivity : ComponentActivity() {
                     hideFirstFrameSnapshot()
                     readyCheck?.let(mainHandler::removeCallbacks)
                 }
+                }
             },
             onCreated = { created -> webView = created },
             onFirstFrame = { if (!acexMode) scheduleSnapshotCapture() },
@@ -431,6 +462,36 @@ class WebDwgShellActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+    }
+
+    /**
+     * v1.2.0：ACEX 极速包资源缺失/渲染进程崩溃/运行时致命错误时，删掉坏包并带
+     * disableAcex 重启回普通 Web DWG 链路，只自动回退一次，避免再次白屏或循环重启。
+     * 返回是否已接管本次错误。
+     */
+    private fun fallbackFromAcex(reason: String?): Boolean {
+        if (!acexMode || acexFallbackUsed) return false
+        val source = sourceFile ?: return false
+        acexFallbackUsed = true
+        val key = cacheKey
+        appendLog("acex fallback to normal web: ${reason?.take(160) ?: "unknown"}")
+        if (key != null) runCatching { WebAcexStore.delete(applicationContext, key) }
+        readyCheck?.let(mainHandler::removeCallbacks)
+        mainHandler.post {
+            runCatching {
+                startActivity(
+                    intent(
+                        this@WebDwgShellActivity,
+                        source,
+                        displayName,
+                        forceCompatDwg = false,
+                        disableAcex = true
+                    )
+                )
+            }
+            finish()
+        }
+        return true
     }
 
     /**
@@ -667,17 +728,19 @@ class WebDwgShellActivity : ComponentActivity() {
         }
         if (cacheWriterEnabled && cacheKey != null) {
             val key = cacheKey
-            // v1.1.2：dxfOut 是同步的大对象操作，20MB 施工图要占主线程好几秒。
-            // 以前 4.5s 就导，正好撞上用户第一次拖动 → “点一下等一秒”。
-            // 现在延到 60s，并与前端的手势静默期（8s 无操作）配合。
-            mainHandler.postDelayed({
-                appendLog("dxf cache export scheduled")
-                evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
-            }, 60000)
-            // v1.1.3：同时排一次 ACEX 显示包导出（前端还会等 10s 无手势）。
-            // v1.1.5：ACEX 在真机上不可用（第二次打开空白），导出也一并停掉，
-            // 免得每次打开都在后台白跑一分钟还拖慢前台手势。
-            if (ACEX_ENABLED) {
+            val sourceBytes = sourceFile?.length() ?: 0L
+            // v1.2.0：大文件 dxfOut 可达上百 MB 且必被 DXF 缓存上限拒绝，还会在用户停手时
+            // 白卡主线程数秒；超过阈值不再调度延迟 DXF 导出，改走 ACEX 极速包。
+            if (sourceBytes <= DXF_DELAYED_EXPORT_MAX_SOURCE_BYTES) {
+                mainHandler.postDelayed({
+                    appendLog("dxf cache export scheduled")
+                    evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
+                }, 60000)
+            } else {
+                appendLog("skip delayed dxfOut for large source (${sourceBytes / 1024 / 1024}MB)")
+            }
+            // v1.2.0：仅大 DWG 在空闲后生成 ACEX 极速包；小图走 DXF 缓存即可，避免额外包体与 UI 形态切换。
+            if (ACEX_ENABLED && sourceBytes >= ACEX_MIN_SOURCE_BYTES) {
                 mainHandler.postDelayed({
                     appendLog("acex export scheduled")
                     evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(key)})")
@@ -1906,8 +1969,8 @@ private const val WEB_TEMP_DWG_DIR_NAME = "web-dwg"
 private const val ACEX_DIR_NAME = "web-acex"
 private const val ACEX_VIEWER_FILE = "viewer.html"
 private const val ACEX_MANIFEST_FILE = "drawing.acex.json"
-/** 包结构/内核算子变化时改这个值，旧包自动失效，回到 DWG 链路重新生成。 */
-private const val ACEX_PACKAGE_SCHEMA = "acex-view-1"
+/** 包结构/内核算子变化时改这个值，旧包自动失效，回到 DWG 链路重新生成。v1.2.0：v1.1.5 旧包曾致真机空白，提升到 2。 */
+private const val ACEX_PACKAGE_SCHEMA = "acex-view-2"
 
 /**
  * ACEX 只读运行时没有我们的 Sheetpad 桥。原生只关心"能不能看了"，
@@ -2628,6 +2691,14 @@ private fun createDwgCanvasWebView(
     val acexRoot = File(context.filesDir, ACEX_DIR_NAME)
     val assetsPathHandler = WebViewAssetLoader.AssetsPathHandler(context)
 
+    // v1.2.0：ACEX viewer.html 注入的 Sheetpad 皮肤/中文化片段（单一来源在 assets，便于离线验证）。
+    val acexInjectBytes: ByteArray? by lazy {
+        runCatching { context.assets.open("acex-inject.html").use { it.readBytes() } }
+            .onFailure { failure ->
+                webView.post { onLog("acex inject load failed: ${failure.message}") }
+            }.getOrNull()
+    }
+
     val assetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/acex/") { request ->
             val relative = request.removePrefix("/acex/").trimStart('/')
@@ -2635,27 +2706,71 @@ private fun createDwgCanvasWebView(
             val rootPath = acexRoot.canonicalPath + File.separator
             val ok = target.isFile && target.canonicalPath.startsWith(rootPath)
             if (!ok) {
+                // 关键包文件缺失（manifest/几何块/入口 html）说明包损坏或被清理，通知上层删包回退；
+                // favicon 等无关 404 不触发，避免误回退。
+                val lower = relative.lowercase()
+                if (lower.endsWith(ACEX_MANIFEST_FILE) ||
+                    lower.endsWith(ACEX_VIEWER_FILE) ||
+                    lower.contains("/chunks/")
+                ) {
+                    webView.post { onError("acex missing resource: $relative") }
+                }
                 WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
             } else {
                 val mime = when {
                     target.name.endsWith(".html", true) -> "text/html"
                     target.name.endsWith(".json", true) -> "application/json"
                     target.name.endsWith(".gz", true) -> "application/gzip"
-                    else -> "application/octet-stream"
+                    target.name.endsWith(".js", true) ||
+                        target.name.endsWith(".mjs", true) -> "text/javascript"
+                    target.name.endsWith(".css", true) -> "text/css"
+                    target.name.endsWith(".wasm", true) -> "application/wasm"
+                    target.name.endsWith(".svg", true) -> "image/svg+xml"
+                    target.name.endsWith(".ico", true) -> "image/x-icon"
+                    else -> "application/octet-stream" // .acex/.osnap/.bin 等
                 }
+                val headers = mapOf(
+                    "Cache-Control" to "no-store",
+                    "Access-Control-Allow-Origin" to "*"
+                )
                 runCatching {
-                    WebResourceResponse(
-                        mime,
-                        "utf-8",
-                        200,
-                        "OK",
-                        mapOf(
-                            "Cache-Control" to "no-store",
-                            "Access-Control-Allow-Origin" to "*"
-                        ),
+                    // viewer.html 注入 Sheetpad 皮肤/中文化；几何块保持文件流，不整读内存。
+                    val stream = if (target.name == ACEX_VIEWER_FILE) {
+                        val raw = target.readBytes()
+                        val inject = acexInjectBytes
+                        if (inject != null && inject.isNotEmpty()) {
+                            var html = String(raw, Charsets.UTF_8)
+                            if (!html.contains("data-sheetpad-acex-skin")) {
+                                val snippet = String(inject, Charsets.UTF_8)
+                                // 手动按匹配区间拼接，避免 replace 把注入 JS 里的 $ 当成组引用。
+                                val headClose = Regex("(?i)</head>").find(html)
+                                html = when {
+                                    headClose != null ->
+                                        html.substring(0, headClose.range.first) +
+                                            snippet + "\n" +
+                                            html.substring(headClose.range.first)
+                                    else -> {
+                                        val bodyOpen = Regex("(?i)<body").find(html)
+                                        if (bodyOpen != null) {
+                                            html.substring(0, bodyOpen.range.first) +
+                                                snippet +
+                                                html.substring(bodyOpen.range.first)
+                                        } else {
+                                            snippet + html
+                                        }
+                                    }
+                                }
+                            }
+                            ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
+                        } else {
+                            ByteArrayInputStream(raw)
+                        }
+                    } else {
                         FileInputStream(target)
-                    )
-                }.getOrElse {
+                    }
+                    WebResourceResponse(mime, "utf-8", 200, "OK", headers, stream)
+                }.getOrElse { failure ->
+                    webView.post { onError("acex resource read failed: ${failure.message}") }
                     WebResourceResponse("text/plain", "utf-8", 500, "Error", null, null)
                 }
             }

@@ -1,0 +1,171 @@
+<!-- Sheetpad ACEX skin v1：由原生在 /acex/<key>/viewer.html 响应时注入，不改动 mlight 导出包本体。 -->
+<style data-sheetpad-acex-skin="1">
+:root{
+  --ml-ui-accent:#1FA8E4 !important;
+  --ml-ui-bg:#0B1013 !important;
+  --ml-ui-bg-elevated:#141B20 !important;
+  --ml-ui-border:rgba(255,255,255,.10) !important;
+  --ml-ui-text:#C7D3D9 !important;
+}
+html,body{background:#0B1013 !important;}
+
+/* 只读极速包不提供编辑能力，隐藏顶部残留的撤销/重做/删除/折叠条 */
+.ml-ui-shortcut-toolbar-shell,
+.ml-ui-shortcut-toolbar,
+.ml-ui-shortcut-toolbar-styles,
+.ml-ui-simple-toolbar{display:none !important;}
+
+/* 底部主工具条：对齐原生 CadTools 的深色玻璃胶囊（只改皮肤，不接管运行时定位） */
+.ml-ex-ui-toolbar.ml-ex-ui-toolbar-in-parent-bottom,
+.ml-ex-ui-toolbar-host [class*="toolbar-in-parent-bottom"]{
+  background:rgba(15,22,24,.96) !important;
+  border:1px solid rgba(255,255,255,.10) !important;
+  border-radius:26px !important;
+  box-shadow:0 12px 36px rgba(0,0,0,.50) !important;
+  -webkit-backdrop-filter:blur(14px);
+  backdrop-filter:blur(14px);
+}
+.ml-ex-ui-toolbar .ml-ex-ui-toolbar-btn{
+  color:#C7D3D9 !important;
+  border-radius:15px !important;
+}
+.ml-ex-ui-toolbar .ml-ex-ui-toolbar-btn .ml-ex-ui-icon,
+.ml-ex-ui-toolbar .ml-ex-ui-toolbar-btn svg{color:currentColor !important;}
+.ml-ex-ui-toolbar .ml-ex-ui-toolbar-btn:hover,
+.ml-ex-ui-toolbar .ml-ex-ui-toolbar-btn[aria-pressed="true"],
+.ml-ex-ui-toolbar .ml-ex-ui-toolbar-btn[aria-expanded="true"],
+.ml-ex-ui-toolbar .ml-ex-ui-toolbar-btn.is-active,
+.ml-ex-ui-toolbar .ml-ex-ui-toolbar-btn.active{
+  color:#1FA8E4 !important;
+  background:rgba(31,168,228,.14) !important;
+}
+.ml-ex-ui-toolbar-btn-label,
+.ml-ex-ui-toolbar-btn-text{
+  font-size:11px !important;
+  letter-spacing:.2px !important;
+}
+
+/* 下拉/子工具条/停靠面板：与原生面板同一套深色描边圆角 */
+.ml-ex-ui-dock-panel,
+.ml-ex-ui-dropdown,
+.ml-ex-ui-subtoolbar,
+.ml-ex-ui-toolbar-overflow,
+.ml-ex-ui-toolbar [class*="panel"],
+.ml-ex-ui-toolbar [class*="dropdown"]{
+  background:rgba(15,22,24,.98) !important;
+  border:1px solid rgba(255,255,255,.10) !important;
+  border-radius:18px !important;
+  color:#C7D3D9 !important;
+  box-shadow:0 14px 44px rgba(0,0,0,.55) !important;
+}
+.ml-ex-ui-dropdown-item,
+.ml-ex-ui-dock-panel [class*="item"],
+.ml-ex-ui-subtoolbar [class*="btn"]{border-radius:12px !important;}
+.ml-ex-ui-dropdown-item:hover,
+.ml-ex-ui-dock-panel [class*="item"]:hover,
+.ml-ex-ui-subtoolbar [class*="btn"]:hover{background:rgba(31,168,228,.12) !important;}
+.ml-ex-ui-dock-panel input[type="checkbox"],
+.ml-ex-ui-dock-panel input[type="radio"]{accent-color:#1FA8E4;}
+
+/* 滚动条压暗，避免面板里出现亮色系统条 */
+.ml-ex-ui-dock-panel *::-webkit-scrollbar,
+.ml-ex-ui-dropdown *::-webkit-scrollbar{width:6px;height:6px;}
+.ml-ex-ui-dock-panel *::-webkit-scrollbar-thumb,
+.ml-ex-ui-dropdown *::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:3px;}
+</style>
+<script data-sheetpad-acex-i18n="1">
+(function(){
+  "use strict";
+  var DICT={
+    "Zoom":"缩放","Zoom Extents":"全屏显示","Zoom Window":"窗口缩放","Zoom In":"放大","Zoom Out":"缩小",
+    "Pan":"平移","Layers":"图层","Layer":"图层","Layouts":"布局","Layout":"布局","Model":"模型",
+    "Settings":"设置","Measure":"测量","Distance":"距离","Area":"面积","Clear":"清除","Clear all":"全部清除",
+    "Cancel":"取消","OK":"确定","Close":"关闭","Done":"完成","Apply":"应用","Reset":"重置","Save":"保存",
+    "All":"全部","Show all":"全部显示","Hide all":"全部隐藏","Show":"显示","Hide":"隐藏",
+    "On":"开","Off":"关","Visible":"可见","Visibility":"可见性","Lock":"锁定","Locked":"已锁定",
+    "Color":"颜色","Lineweight":"线宽","Linetype":"线型","Background":"背景","Dark":"深色","Light":"浅色",
+    "Help":"帮助","Fullscreen":"全屏","Exit fullscreen":"退出全屏","Collapse toolbar":"收起工具条",
+    "Expand toolbar":"展开工具条","Top":"俯视","Bottom":"仰视","Left":"左视","Right":"右视","Front":"前视","Back":"后视"
+  };
+  function translateAttr(el,name){
+    try{
+      var v=el.getAttribute(name);
+      if(!v)return;
+      var k=v.replace(/\s+/g," ").trim();
+      if(DICT[k])el.setAttribute(name,DICT[k]);
+    }catch(e){}
+  }
+  function translateTextNodes(root){
+    try{
+      var walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null);
+      var batch=[],n;
+      while((n=walker.nextNode()))batch.push(n);
+      for(var i=0;i<batch.length;i++){
+        var tn=batch[i],v=tn.nodeValue;
+        if(!v||!v.trim())continue;
+        var key=v.replace(/\s+/g," ").trim();
+        if(DICT[key]){
+          var lead=(v.match(/^\s*/)||[""])[0],tail=(v.match(/\s*$/)||[""])[0];
+          tn.nodeValue=lead+DICT[key]+tail;
+        }
+      }
+    }catch(e){}
+  }
+  function scan(root){
+    if(!root)return;
+    translateTextNodes(root);
+    var els=root.querySelectorAll?root.querySelectorAll("[aria-label],[title]"):[];
+    for(var i=0;i<els.length;i++){translateAttr(els[i],"aria-label");translateAttr(els[i],"title");}
+  }
+  var scheduled=false;
+  function schedule(){
+    if(scheduled)return;scheduled=true;
+    requestAnimationFrame(function(){scheduled=false;scan(document.body||document.documentElement);});
+  }
+  function start(){
+    scan(document.documentElement);
+    try{
+      new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,characterData:true});
+    }catch(e){}
+  }
+  // 关键包资源（manifest/几何块/入口）加载失败时通知原生删包回退；
+  // 只认同源 /acex/ 下的包文件，外网文档、字体、favicon 等一律忽略，避免误回退。
+  function reportFatal(message){
+    try{
+      var host=window.SheetpadNative;
+      if(host && typeof host.onError==="function") host.onError("acex-runtime: "+message);
+    }catch(e){}
+  }
+  function isCriticalAcexUrl(u){
+    if(!u)return false;
+    var s=String(u);
+    return /\/acex\//.test(s) &&
+      (/drawing\.acex\.json|\.acex\.gz|\/chunks\/|viewer\.html/i.test(s));
+  }
+  function installNetGuard(){
+    try{
+      var of=window.fetch;
+      if(typeof of==="function"){
+        window.fetch=function(input,init){
+          var url=(input&&input.url)||input;
+          return of.apply(this,arguments).then(function(resp){
+            if(!resp.ok && isCriticalAcexUrl(url)) reportFatal("http "+resp.status+" "+String(url).split("/").pop());
+            return resp;
+          }).catch(function(err){
+            if(isCriticalAcexUrl(url)) reportFatal("fetch failed "+String(url).split("/").pop()+" "+(err&&err.message));
+            throw err;
+          });
+        };
+      }
+    }catch(e){}
+    window.addEventListener("error",function(e){
+      var t=e&&e.target;
+      var u=t&&(t.src||t.href);
+      if(isCriticalAcexUrl(u)) reportFatal("resource error "+String(u).split("/").pop());
+    },true);
+  }
+
+  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){start();installNetGuard();});
+  else {start();installNetGuard();}
+})();
+</script>
