@@ -38,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +61,21 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.painterResource
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -235,6 +249,30 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                         }
                     }
             ) {
+              // v1.1.13：默认指示器是浮在内容上方的（会压在卡片上），换成自己做：
+              // 内容按距离整体下移、裸图标落在让出的空隙正中、一直匀速自转。
+              val gapPx = with(LocalDensity.current) { 72.dp.toPx() }
+              val pullFraction =
+                  if (refreshing) 1f else pullState.distanceFraction.coerceIn(0f, 1f)
+              // 下拉时跟手（snap），松手回落走 200ms 缓动，避免瞬移
+              val gapAnim = remember { Animatable(0f) }
+              LaunchedEffect(pullFraction) {
+                  if (pullFraction >= gapAnim.value) {
+                      gapAnim.snapTo(pullFraction)
+                  } else {
+                      gapAnim.animateTo(pullFraction, tween(200, easing = LinearOutSlowInEasing))
+                  }
+              }
+              val pullOffset = (gapPx * gapAnim.value).roundToInt()
+              val spin = rememberInfiniteTransition(label = "pull-spin").animateFloat(
+                  initialValue = 0f,
+                  targetValue = 360f,
+                  animationSpec = infiniteRepeatable(
+                      animation = tween(900, easing = LinearEasing),
+                      repeatMode = RepeatMode.Restart
+                  ),
+                  label = "pull-spin-angle"
+              ).value
               PullToRefreshBox(
                   isRefreshing = refreshing,
                   onRefresh = {
@@ -249,16 +287,9 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                   },
                   modifier = Modifier.fillMaxSize(),
                   state = pullState,
-                  indicator = {
-                      PullToRefreshDefaults.Indicator(
-                          state = pullState,
-                          isRefreshing = refreshing,
-                          modifier = Modifier.align(Alignment.TopCenter),
-                          containerColor = Color.Transparent,
-                          color = Palette.accent
-                      )
-                  }
+                  indicator = {}
               ) {
+              Box(Modifier.fillMaxSize().offset { IntOffset(0, pullOffset) }) {
                 if (filtered.isEmpty()) {
                     EmptyState(
                         tab = tab,
@@ -305,6 +336,22 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                         modifier = Modifier.align(Alignment.Center).size(28.dp)
                     )
                 }
+              }
+
+              // 裸图标：无胶囊、无底色，停在下拉让出的空隙正中，转速固定 900ms/圈
+              if (gapAnim.value > 0.02f) {
+                  val iconPx = with(LocalDensity.current) { 9.dp.toPx() }.roundToInt()
+                  Image(
+                      painter = painterResource(R.drawable.ic_refresh),
+                      contentDescription = null,
+                      modifier = Modifier
+                          .align(Alignment.TopCenter)
+                          .offset { IntOffset(0, (pullOffset / 2 - iconPx).coerceAtLeast(0)) }
+                          .size(18.dp)
+                          .rotate(spin),
+                      colorFilter = ColorFilter.tint(Palette.accent)
+                  )
+              }
             }
 
             }
