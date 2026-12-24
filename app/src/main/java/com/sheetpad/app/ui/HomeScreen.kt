@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -73,14 +74,17 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
@@ -1294,6 +1298,12 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
                     }
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            // v1.2.07：CAD 缩放倍速，三种看图页（Web / 极速包 / 原生）统一读这一项。
+            CadZoomSpeedRow(
+                value = ViewerPrefs.cadZoomSpeed(context),
+                onCommit = { ViewerPrefs.setCadZoomSpeed(context, it) }
+            )
             Spacer(Modifier.height(14.dp))
             Text(
                 "切换后重新打开图纸生效。",
@@ -1302,6 +1312,103 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
             Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+/** 数字格式化：0.7 -> "0.7"，1.0 -> "1"，0.25 -> "0.25" */
+private fun formatZoom(v: Float): String =
+    if (v % 1f == 0f) v.toInt().toString() else v.toString().trimEnd('0').trimEnd('.')
+
+/**
+ * v1.2.07 「CAD 缩放设置」：可填 0.1～5，默认 0.7。
+ * 输入过程中的中间态（"0."、""）不写盘；失焦或确认时按范围收起并回写显示。
+ */
+@Composable
+private fun CadZoomSpeedRow(value: Float, onCommit: (Float) -> Unit) {
+    var text by remember { mutableStateOf(formatZoom(value)) }
+    var focused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+
+    fun commit(raw: String) {
+        val v = raw.toFloatOrNull()
+        val fixed = if (v == null || v.isNaN()) {
+            ViewerPrefs.CAD_ZOOM_DEFAULT
+        } else {
+            v.coerceIn(ViewerPrefs.CAD_ZOOM_MIN, ViewerPrefs.CAD_ZOOM_MAX)
+        }
+        onCommit(fixed)
+        text = formatZoom(fixed)
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.card)
+            .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("CAD 缩放设置", fontSize = 15.sp, color = Palette.text)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                "双指缩放倍速，可填 0.1～5，默认 0.7；所有图纸查看页都生效",
+                fontSize = 12.sp,
+                color = Palette.sub
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Row(
+            Modifier
+                .width(76.dp)
+                .height(36.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Palette.bg)
+                .border(
+                    BorderStroke(1.dp, if (focused) Palette.accentLine else Palette.line),
+                    RoundedCornerShape(9.dp)
+                )
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicTextField(
+                value = text,
+                onValueChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() || it == '.' }.take(5)
+                    text = filtered
+                    filtered.toFloatOrNull()?.let { v ->
+                        if (v >= ViewerPrefs.CAD_ZOOM_MIN && v <= ViewerPrefs.CAD_ZOOM_MAX) {
+                            onCommit(v)
+                        }
+                    }
+                },
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = Palette.accent,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                ),
+                cursorBrush = SolidColor(Palette.accent),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        commit(text)
+                        focusManager.clearFocus()
+                    }
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { state ->
+                        focused = state.isFocused
+                        if (!state.isFocused) commit(text)
+                    }
+            )
+            Text("×", fontSize = 11.sp, color = Palette.sub)
         }
     }
 }

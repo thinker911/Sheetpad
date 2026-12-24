@@ -9,6 +9,21 @@
 }
 html,body{background:#0B1013 !important;}
 
+/* v1.2.07 画布归位：#mlcad-root 是纵向 flex，底部 <aside id="mlcad-sidebar">
+   即便内部工具条已被隐藏，自身仍以 flex 子项占住约 60px 高度，
+   把 #mlcad-canvas-host 压矮且顶对齐，导致图纸整体偏上、底部多一条空带。
+   这里让 sidebar 脱离文档流（自带抽屉仍可从底部向上弹出），画布拿回整屏高度。 */
+html,body,#mlcad-root{height:100% !important;}
+#mlcad-sidebar{
+  position:absolute !important;
+  left:0 !important;
+  right:0 !important;
+  bottom:0 !important;
+  height:auto !important;
+  z-index:6 !important;
+}
+#mlcad-canvas-host{flex:1 1 auto !important;min-height:0 !important;}
+
 /* 只读极速包不提供编辑能力，隐藏顶部残留的撤销/重做/删除/折叠条 */
 .ml-ui-shortcut-toolbar-shell,
 .ml-ui-shortcut-toolbar,

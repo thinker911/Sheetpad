@@ -435,7 +435,10 @@ class WebDwgShellActivity : ComponentActivity() {
                         prepared.canWriteDxf,
                         forceCompatDwg
                     )
-                    showFirstFrameSnapshot(holder, prepared.key)
+                    // v1.2.07：解析期不再把上次画面铺到画布上。
+                    // 快照仍照常截取与缓存（captureSnapshot / writeFrame 全部保留），只是不再显示：
+                    // 那张图只含画布中段、上下各缺 96dp/120dp，铺回时 padding 区是不透明实色，
+                    // 会遮住图纸上下内容并造成错位。
                 }.onFailure { failure ->
                     error = "无法读取图纸文件：${failure.message ?: "文件不存在或没有读取权限"}"
                 }
@@ -679,6 +682,7 @@ class WebDwgShellActivity : ComponentActivity() {
      * 所以上下按 chrome 高度留空，和原生浮层位置对齐。
      */
     private fun showFirstFrameSnapshot(holder: FrameLayout, key: String) {
+        // v1.2.07：解析期不再显示这张“上次画面”。方法与其读取逻辑保留，仅当前没有调用点。
         if (snapshotView != null) return
         val bytes = WebDxfCacheStore.readFrame(applicationContext, key) ?: return
         val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: return
@@ -1583,6 +1587,8 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     factory = { ctx ->
                         CadView(ctx).also { view ->
                             view.setBackgroundColor(android.graphics.Color.rgb(11, 16, 19))
+                            // v1.2.07：原生内核同样跟「CAD 缩放设置」的倍速走。
+                            view.zoomSpeed = ViewerPrefs.cadZoomSpeed(ctx)
                             cadView = view
                         }
                     },
@@ -2499,12 +2505,20 @@ private const val ACEX_PACKAGE_SCHEMA = "acex-view-2"
 
 /** v1.2.06：ACEX 只读控制器硬编码缩放速度，响应文本层统一替换为与完整 Web 一致的 0.7。 */
 private const val ACEX_ZOOM_FROM = "zoomSpeed=5"
-private const val ACEX_ZOOM_TO = "zoomSpeed=0.7"
+/** 注入脚本里的默认缩放缓速占位，响应时替换为用户设置值（v1.2.07）。 */
+private const val ACEX_INJECT_ZOOM_FROM = "var ZOOM_SPEED=0.7;"
+
+private fun acexZoomLiteral(speed: Float): String {
+    val v = speed.coerceIn(ViewerPrefs.CAD_ZOOM_MIN, ViewerPrefs.CAD_ZOOM_MAX)
+    return if (v % 1f == 0f) v.toInt().toString() else v.toString()
+}
+
+private fun patchAcexZoom(text: String, speed: Float): String {
+    val to = "zoomSpeed=" + acexZoomLiteral(speed)
+    return if (text.contains(ACEX_ZOOM_FROM)) text.replace(ACEX_ZOOM_FROM, to) else text
+}
 /** 只对小于该体积的外链 JS 做整读替换（viewer-runtime 约 1.7MB），更大的脚本走文件流。 */
 private const val ACEX_RUNTIME_PATCH_MAX_BYTES = 6L * 1024 * 1024
-
-private fun patchAcexZoom(text: String): String =
-    if (text.contains(ACEX_ZOOM_FROM)) text.replace(ACEX_ZOOM_FROM, ACEX_ZOOM_TO) else text
 
 /**
  * ACEX 只读运行时没有我们的 Sheetpad 桥。原生只关心"能不能看了"，
@@ -3422,14 +3436,20 @@ private fun createDwgCanvasWebView(
                     val stream = when {
                         target.name == ACEX_VIEWER_FILE -> {
                             var html = String(target.readBytes(), Charsets.UTF_8)
+                            val zoomSpeed = ViewerPrefs.cadZoomSpeed(context)
                             // v1.2.06：ACEX 只读控制器硬编码 zoomSpeed=5，运行时对象不可达，
-                            // 直接在响应文本里降到与完整 Web 一致的 0.7（旧包实时生效，无需重新生成）。
-                            html = patchAcexZoom(html)
+                            // 直接在响应文本里改成设置页配置的倍速（旧包实时生效，无需重新生成）。
+                            html = patchAcexZoom(html, zoomSpeed)
                             val inject = acexInjectBytes
                             if (inject != null && inject.isNotEmpty() &&
                                 !html.contains("data-sheetpad-acex-skin")
                             ) {
+                                // v1.2.07：注入脚本里的 ZOOM_SPEED 同步为用户设置值。
                                 val snippet = String(inject, Charsets.UTF_8)
+                                    .replace(
+                                        ACEX_INJECT_ZOOM_FROM,
+                                        "var ZOOM_SPEED=" + acexZoomLiteral(zoomSpeed) + ";"
+                                    )
                                 // 手动按匹配区间拼接，避免 replace 把注入 JS 里的 $ 当成组引用。
                                 val headClose = Regex("(?i)</head>").find(html)
                                 html = when {
@@ -3458,7 +3478,8 @@ private fun createDwgCanvasWebView(
                             val text = String(raw, Charsets.UTF_8)
                             if (text.contains(ACEX_ZOOM_FROM)) {
                                 ByteArrayInputStream(
-                                    patchAcexZoom(text).toByteArray(Charsets.UTF_8)
+                                    patchAcexZoom(text, ViewerPrefs.cadZoomSpeed(context))
+                                        .toByteArray(Charsets.UTF_8)
                                 )
                             } else {
                                 ByteArrayInputStream(raw)
@@ -3575,7 +3596,8 @@ private fun createDwgCanvasWebView(
     webView.loadUrl(
         "https://appassets.androidplatform.net/index.html" +
             "?embed=1&name=$encodedName&cacheKey=$encodedKey" +
-            "&cacheWriter=$writerFlag&compatDwg=$compatFlag&renderWorker=$renderWorkerFlag"
+            "&cacheWriter=$writerFlag&compatDwg=$compatFlag&renderWorker=$renderWorkerFlag" +
+            "&zoomSpeed=" + acexZoomLiteral(ViewerPrefs.cadZoomSpeed(context))
     )
     return webView
 }

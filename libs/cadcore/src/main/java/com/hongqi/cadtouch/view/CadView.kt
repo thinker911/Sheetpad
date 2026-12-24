@@ -199,10 +199,16 @@ class CadView @JvmOverloads constructor(
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 val f = detector.scaleFactor.toDouble()
-                zoomAt(detector.focusX, detector.focusY, f)
+                // v1.2.07：缩放倍速可配（0.1～5，默认 0.7）。1 为原速，按指数映射，
+                // 与 Web/ACEX 的 zoomSpeed 语义一致，小幅度手势不会被放大成跳变。
+                val eff = if (zoomSpeed == 1f) f else Math.pow(f, zoomSpeed.toDouble())
+                zoomAt(detector.focusX, detector.focusY, eff)
                 return true
             }
         })
+
+    /** CAD 缩放倍速，1 为原速。由设置页「CAD 缩放设置」注入。 */
+    var zoomSpeed: Float = 1f
 
     init {
         isFocusable = true

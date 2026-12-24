@@ -17,6 +17,28 @@ object ViewerPrefs {
     private const val KEY_WEB_RENDER_WORKER = "web_render_worker_experimental"
     private const val KEY_ACEX_FULL_CACHE = "acex_full_cache_experimental"
     private const val KEY_ACEX_OPENS_PREFIX = "acex_opens_v1_"
+    private const val KEY_CAD_ZOOM_SPEED = "cad_zoom_speed"
+
+    /**
+     * v1.2.07 CAD 缩放倍速：0.1～5，默认 0.7（比标准慢，精细图纸好对准）。
+     * 对 Web 内核、ACEX 极速包、原生内核三种看图页统一生效。
+     */
+    const val CAD_ZOOM_MIN = 0.1f
+    const val CAD_ZOOM_MAX = 5f
+    const val CAD_ZOOM_DEFAULT = 0.7f
+
+    fun cadZoomSpeed(context: Context): Float {
+        val raw = prefs(context).getFloat(KEY_CAD_ZOOM_SPEED, CAD_ZOOM_DEFAULT)
+        if (raw.isNaN()) return CAD_ZOOM_DEFAULT
+        return raw.coerceIn(CAD_ZOOM_MIN, CAD_ZOOM_MAX)
+    }
+
+    fun setCadZoomSpeed(context: Context, value: Float) {
+        if (value.isNaN()) return
+        prefs(context).edit()
+            .putFloat(KEY_CAD_ZOOM_SPEED, value.coerceIn(CAD_ZOOM_MIN, CAD_ZOOM_MAX))
+            .apply()
+    }
 
     /**
      * v1.2.02 方案 B（实验，默认关）：对中小图纸也允许在空闲后生成 ACEX 极速包。
