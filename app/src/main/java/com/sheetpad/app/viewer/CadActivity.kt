@@ -153,6 +153,12 @@ private const val ACEX_MIN_SOURCE_BYTES = 8L * 1024 * 1024
 /** 源文件大于该体积时不再调度延迟 dxfOut（20MB 图 dxfOut 约 111MB，序列化必被缓存上限拒绝且白卡数秒）。 */
 private const val DXF_DELAYED_EXPORT_MAX_SOURCE_BYTES = 6L * 1024 * 1024
 
+/**
+ * v1.2.01：ACEX 自动导出的原生兜底延迟。前端还会再等“几何转换稳定 + 手势静默”，
+ * 因此这里只需在首帧后较早把导出请求发下去，不必像旧版固定等 90s。
+ */
+private const val ACEX_EXPORT_DELAY_MS = 40_000L
+
 class WebDwgShellActivity : ComponentActivity() {
 
     companion object {
@@ -740,11 +746,18 @@ class WebDwgShellActivity : ComponentActivity() {
                 appendLog("skip delayed dxfOut for large source (${sourceBytes / 1024 / 1024}MB)")
             }
             // v1.2.0：仅大 DWG 在空闲后生成 ACEX 极速包；小图走 DXF 缓存即可，避免额外包体与 UI 形态切换。
-            if (ACEX_ENABLED && sourceBytes >= ACEX_MIN_SOURCE_BYTES) {
-                mainHandler.postDelayed({
-                    appendLog("acex export scheduled")
-                    evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(key)})")
-                }, 90000)
+            // v1.2.01：延迟缩短并加失败退避，避免低内存大图每次打开都在后台打包 OOM。
+            if (ACEX_ENABLED && sourceBytes >= ACEX_MIN_SOURCE_BYTES && key != null) {
+                val acexKey = key
+                if (!WebAcexExportPolicy.shouldAutoExport(applicationContext, acexKey)) {
+                    val mins = WebAcexExportPolicy.backoffRemainingMs(applicationContext, acexKey) / 60000L
+                    appendLog("acex export backed off, retry after ${mins}min")
+                } else {
+                    mainHandler.postDelayed({
+                        appendLog("acex export scheduled")
+                        evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(acexKey)})")
+                    }, ACEX_EXPORT_DELAY_MS)
+                }
             }
         }
     }
@@ -2520,6 +2533,62 @@ internal object WebAcexStore {
     }
 }
 
+/**
+ * v1.2.01：ACEX 自动导出失败退避。
+ *
+ * 20MB 级图纸在低内存机型上可能在 snapshot/pack/分块写盘阶段反复失败或令渲染进程
+ * 崩溃；若每次打开都在空闲后重试，会反复抢占资源。同一缓存键连续失败达到阈值后，
+ * 在冷却期内不再自动调度导出；成功落盘立即清除计数。不影响已生成包的命中，也不影响
+ * 坏包查看时的删包回退。用户持续操作导致的“繁忙跳过”由前端区分，不计入失败。
+ */
+internal object WebAcexExportPolicy {
+    private const val PREFS_NAME = "sheetpad-acex-export-policy"
+    private const val FAIL_LIMIT = 2
+    private const val BACKOFF_MS = 24L * 60L * 60L * 1000L
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun shouldAutoExport(context: Context, key: String): Boolean {
+        if (key.isBlank()) return false
+        val until = prefs(context).getLong(untilKey(key), 0L)
+        // 冷却期内不自动导出；冷却过后放行一次重试（失败会重新计数并进入下一轮冷却）。
+        return until <= System.currentTimeMillis()
+    }
+
+    fun backoffRemainingMs(context: Context, key: String): Long {
+        if (key.isBlank()) return 0L
+        return (prefs(context).getLong(untilKey(key), 0L) - System.currentTimeMillis())
+            .coerceAtLeast(0L)
+    }
+
+    fun recordSuccess(context: Context, key: String) {
+        if (key.isBlank()) return
+        prefs(context).edit()
+            .remove(failsKey(key))
+            .remove(untilKey(key))
+            .apply()
+    }
+
+    fun recordFailure(context: Context, key: String) {
+        if (key.isBlank()) return
+        val p = prefs(context)
+        val fails = p.getInt(failsKey(key), 0) + 1
+        val until = if (fails >= FAIL_LIMIT) {
+            System.currentTimeMillis() + BACKOFF_MS
+        } else {
+            0L
+        }
+        p.edit()
+            .putInt(failsKey(key), fails)
+            .putLong(untilKey(key), until)
+            .apply()
+    }
+
+    private fun failsKey(key: String) = "fails_$key"
+    private fun untilKey(key: String) = "until_$key"
+}
+
 private fun createDwgCanvasWebView(
     context: Context,
     file: File,
@@ -2657,15 +2726,35 @@ private fun createDwgCanvasWebView(
 
         @JavascriptInterface
         fun acexFinish(key: String?, files: Int): Boolean {
-            val writer = acexWriter ?: return false
+            if (acexMode) return false
+            val writer = acexWriter
+            if (writer == null) {
+                WebAcexExportPolicy.recordFailure(context, cacheKey)
+                webView.post { onLog("acex-policy: finish without writer, failure recorded") }
+                return false
+            }
             acexWriter = null
-            return writer.finish(key, files)
+            val ok = writer.finish(key, files)
+            if (ok) {
+                WebAcexExportPolicy.recordSuccess(context, cacheKey)
+                webView.post { onLog("acex-policy: package saved, backoff cleared") }
+            } else {
+                WebAcexExportPolicy.recordFailure(context, cacheKey)
+                webView.post { onLog("acex-policy: finish rejected, failure recorded") }
+            }
+            return ok
         }
 
         @JavascriptInterface
         fun acexAbort(reason: String?) {
             acexWriter?.abort(reason)
             acexWriter = null
+            if (acexMode) return
+            val r = reason.orEmpty()
+            // 前端“用户持续操作/繁忙跳过”不经过 abort；这里再防御一层，避免误计失败。
+            if (r.contains("user-kept-interacting") || r.contains("busy", ignoreCase = true)) return
+            WebAcexExportPolicy.recordFailure(context, cacheKey)
+            webView.post { onLog("acex-policy: export aborted ($r), failure recorded") }
         }
 
         @JavascriptInterface
