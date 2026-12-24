@@ -339,15 +339,19 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
               }
 
               // 裸图标：无胶囊、无底色，停在下拉让出的空隙正中，转速固定 900ms/圈
-              if (gapAnim.value > 0.02f) {
-                  val iconPx = with(LocalDensity.current) { 9.dp.toPx() }.roundToInt()
+              // v1.1.14：空隙真的高到能完整放下图标（18dp + 上下各 4dp 余量）才出现，
+              // 之前一拉就冒头、还会贴着筛选条错位。
+              val iconSizeDp = 18.dp
+              val iconPx = with(LocalDensity.current) { iconSizeDp.toPx() }.roundToInt()
+              val iconSlackPx = with(LocalDensity.current) { 4.dp.toPx() }.roundToInt()
+              if (pullOffset >= iconPx + iconSlackPx * 2) {
                   Image(
                       painter = painterResource(R.drawable.ic_refresh),
                       contentDescription = null,
                       modifier = Modifier
                           .align(Alignment.TopCenter)
-                          .offset { IntOffset(0, (pullOffset / 2 - iconPx).coerceAtLeast(0)) }
-                          .size(18.dp)
+                          .offset { IntOffset(0, (pullOffset - iconPx) / 2) }
+                          .size(iconSizeDp)
                           .rotate(spin),
                       colorFilter = ColorFilter.tint(Palette.accent)
                   )

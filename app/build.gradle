@@ -38,6 +38,13 @@ android {
         }
     }
 
+    // v1.1.14：libredwg-web.wasm 11.3MB 之前被 deflate 打进包，WebViewAssetLoader 用
+    // AssetManager.open(ACCESS_STREAMING) 读压缩资产会失败 → 返回 404 → 页面报
+    // "HTTP status code is not ok"，DWG 解析器起不来、画布全空。这里强制不压缩。
+    androidResources {
+        noCompress += ['wasm']
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true

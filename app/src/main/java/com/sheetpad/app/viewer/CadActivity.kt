@@ -3,6 +3,7 @@ package com.sheetpad.app.viewer
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -168,6 +169,9 @@ class WebDwgShellActivity : ComponentActivity() {
     private var cacheHit = false
     private var forceCompatDwg = false
     private var cacheFallbackUsed = false
+    // v1.1.14：libredwg 的 wasm 起不来时（WASM 取不到 / Aborted），自动改走原生转 DXF 的兼容路径，
+    // 不再把一张空画布丢给用户。只重试一次，避免来回重启。
+    private var wasmFallbackUsed = false
     private var loadStartedAt = 0L
     private var lastWebPhase = ""
     private var dxfCacheStore: WebDxfCacheStore? = null
@@ -375,6 +379,24 @@ class WebDwgShellActivity : ComponentActivity() {
                 scheduleReadyCheck(300)
             },
             onLog = ::appendLog,
+            onWasmFailed = { detail ->
+                appendLog("wasm unavailable: $detail")
+                val source = sourceFile
+                if (!forceCompatDwg && !wasmFallbackUsed && source != null) {
+                    wasmFallbackUsed = true
+                    appendLog("retry as compat dxf (native conversion)")
+                    readyCheck?.let(mainHandler::removeCallbacks)
+                    startActivity(
+                        intent(
+                            this@WebDwgShellActivity,
+                            source,
+                            displayName,
+                            forceCompatDwg = true
+                        )
+                    )
+                    finish()
+                }
+            },
             onError = { message ->
                 appendLog("error: $message")
                 val source = sourceFile
@@ -2435,6 +2457,37 @@ internal object WebAcexStore {
     }
 }
 
+/**
+ * v1.1.14：wasm 必须给 WebView 一个真正的 200 + application/wasm。
+ * 直接读 assets 里的文件，读不到就把原因写进诊断面板，避免只剩一句
+ * "HTTP status code is not ok" 无线索。
+ */
+private fun serveWasmAsset(
+    assets: AssetManager,
+    path: String,
+    onDiagnostic: (String) -> Unit
+): WebResourceResponse {
+    val relative = path.trimStart('/')
+    val stream = runCatching { assets.open(relative, AssetManager.ACCESS_STREAMING) }
+        .onFailure { failure ->
+            onDiagnostic(
+                "wasm open failed: /$relative (${failure.javaClass.simpleName}: ${failure.message})"
+            )
+        }
+        .getOrNull()
+        ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
+    val length = runCatching { assets.openFd(relative).use { it.length } }.getOrDefault(-1L)
+    onDiagnostic("wasm served: /$relative (${if (length >= 0) "$length bytes" else "streamed"}, application/wasm)")
+    return WebResourceResponse(
+        "application/wasm",
+        null,
+        200,
+        "OK",
+        mapOf("Cache-Control" to "no-store"),
+        stream
+    )
+}
+
 private fun createDwgCanvasWebView(
     context: Context,
     file: File,
@@ -2447,6 +2500,7 @@ private fun createDwgCanvasWebView(
     onDocumentActivated: () -> Unit,
     onLog: (String) -> Unit,
     onError: (String) -> Unit,
+    onWasmFailed: (String) -> Unit = {},
     onCreated: (WebView) -> Unit,
     onFirstFrame: () -> Unit,
     acexDir: File? = null
@@ -2472,6 +2526,14 @@ private fun createDwgCanvasWebView(
             Log.i("SheetpadWeb", line)
             if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                 onLog("js: ${consoleMessage.message()}")
+            }
+            // v1.1.14：wasm 起不来时 emscripten 只会一直 Aborted、页面停在空画布，
+            // 这里把失败接住，交给上层切兼容路径重开一次。
+            val text = consoleMessage.message().orEmpty()
+            if (text.contains("fetching of the wasm failed") ||
+                text.contains("wasm streaming compile failed")
+            ) {
+                webView.post { onWasmFailed(text) }
             }
             return true
         }
@@ -2566,6 +2628,7 @@ private fun createDwgCanvasWebView(
     }, "SheetpadNative")
 
     val acexRoot = File(context.filesDir, ACEX_DIR_NAME)
+    val assetsPathHandler = WebViewAssetLoader.AssetsPathHandler(context)
 
     val assetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/acex/") { request ->
@@ -2620,7 +2683,15 @@ private fun createDwgCanvasWebView(
                 }
             }
         }
-        .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(context))
+        .addPathHandler("/") { path ->
+            // v1.1.14：wasm 单独供给。之前统一交给 AssetsPathHandler，11.3MB 的 wasm 一旦读流失败
+            // 就回 404，页面报 "HTTP status code is not ok"，DWG 解析器 Aborted，画布全空。
+            if (!path.endsWith(".wasm", ignoreCase = true)) {
+                assetsPathHandler.handle(path)
+            } else {
+                serveWasmAsset(context.assets, path) { line -> webView.post { onLog(line) } }
+            }
+        }
         .build()
 
     webView.webViewClient = object : WebViewClientCompat() {
