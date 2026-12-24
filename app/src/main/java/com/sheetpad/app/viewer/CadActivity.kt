@@ -230,6 +230,10 @@ class WebDwgShellActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // v1.2.03：看图页全屏深色，关闭系统在手势/三键导航区自动叠加的对比遮罩，避免底部多出一条黑底。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { window.isNavigationBarContrastEnforced = false }
+        }
         val path = intent.getStringExtra(EXTRA_PATH)
         val name = intent.getStringExtra(EXTRA_NAME) ?: "drawing.dwg"
         forceCompatDwg = intent.getBooleanExtra(EXTRA_FORCE_COMPAT_DWG, false)
@@ -923,7 +927,9 @@ private fun WebDwgShellOverlay(
         }
 
         if (error == null) {
-            // v1.2.02：加载进度移到状态栏与胶囊之间，主题色细条；不再在底部堆状态/JSON。
+            // v1.2.03：短状态文案悬浮在诊断胶囊下方，不参与顶栏测量，避免左右圆钮被挤下移。
+            val brief = if (ready) null else briefLoadingText(status)
+            // 进度只保留主题色活动条，不画灰色轨道，顶部也不铺底色。
             if (!ready) {
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -934,7 +940,22 @@ private fun WebDwgShellOverlay(
                         .height(2.5.dp)
                         .clip(RoundedCornerShape(2.dp)),
                     color = Palette.accent,
-                    trackColor = Color(0x14FFFFFF)
+                    trackColor = Color.Transparent
+                )
+            }
+            if (brief != null) {
+                Text(
+                    brief,
+                    fontSize = 10.sp,
+                    color = Palette.sub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 55.dp)
+                        .widthIn(max = 230.dp)
                 )
             }
             Row(
@@ -962,32 +983,17 @@ private fun WebDwgShellOverlay(
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        Modifier
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(21.dp))
-                            .background(SHELL_CHIP_BG)
-                            .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
-                            .clickable { showDiagnostics = true }
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("诊断", fontSize = 12.sp, color = Palette.sub)
-                    }
-                    val brief = if (ready) null else briefLoadingText(status)
-                    if (brief != null) {
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            brief,
-                            fontSize = 10.sp,
-                            color = Palette.sub,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.widthIn(max = 230.dp)
-                        )
-                    }
+                Box(
+                    Modifier
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(SHELL_CHIP_BG)
+                        .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
+                        .clickable { showDiagnostics = true }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("诊断", fontSize = 12.sp, color = Palette.sub)
                 }
 
                 Row(
