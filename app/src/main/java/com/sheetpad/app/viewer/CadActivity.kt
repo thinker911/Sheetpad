@@ -24,6 +24,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
 import androidx.activity.compose.setContent
@@ -229,10 +231,19 @@ class WebDwgShellActivity : ComponentActivity() {
     private var activeLayout by mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // v1.2.04：与首页一致，显式透明系统栏并关闭系统对比度遮罩。targetSdk 36 强制
+        // edge-to-edge 后，系统会在状态栏/导航栏自动压一层近黑 scrim，解析期上下就出现
+        // 比图纸底色更深的两条边；这里让 root(#0B1013) 直接铺到系统栏后方。
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
-        // v1.2.03：看图页全屏深色，关闭系统在手势/三键导航区自动叠加的对比遮罩，避免底部多出一条黑底。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching { window.isNavigationBarContrastEnforced = false }
+            runCatching {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
         }
         val path = intent.getStringExtra(EXTRA_PATH)
         val name = intent.getStringExtra(EXTRA_NAME) ?: "drawing.dwg"

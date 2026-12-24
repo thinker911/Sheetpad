@@ -84,8 +84,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        // v1.2.04：只先加载列表；缓存角标在 refreshNow() 拿到 files 后再算。
+        // 之前 refresh() 与 refreshCache() 并发，缓存协程可能在 files 还是空表时执行，
+        // 算出空角标后列表加载完又不重算，导致冷启动首屏缓存图标缺失（要等 onResume）。
         refresh()
-        refreshCache()
     }
 
     /** 打开文件时记一次“最近查看”，回到首页后列表会把它顶到最前面。 */
@@ -108,6 +110,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val loaded = withContext(Dispatchers.IO) { store.list() }
         files = loaded
         loading = false
+        // 列表就位后再统计角标，避免用空 files 得到一版空 Map。
+        refreshCache()
     }
 
     fun import(uris: List<Uri>) {
@@ -119,6 +123,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             }
             progress = null
             files = withContext(Dispatchers.IO) { store.list() }
+            refreshCache()
             message = buildMessage(outcome)
         }
     }
