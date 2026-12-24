@@ -11,7 +11,9 @@ import com.sheetpad.app.data.DerivedCache
 import com.sheetpad.app.data.Importer
 import com.sheetpad.app.data.LibraryFile
 import com.sheetpad.app.data.LibraryStore
+import com.sheetpad.app.viewer.WebAcexStore
 import com.sheetpad.app.viewer.WebDxfCacheStore
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,8 +60,28 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     var tempCacheBytes by mutableStateOf(0L)
         private set
 
+    /** v1.2.02：ACEX 极速包占用与份数。 */
+    var acexCacheBytes by mutableStateOf(0L)
+        private set
+
+    var acexCacheCount by mutableStateOf(0)
+        private set
+
+    /**
+     * 首页文件行缓存角标：sha -> 位掩码（[BADGE_ACEX]/[BADGE_NATIVE]/[BADGE_WEB]）。
+     * 只表示“已有对应可用缓存”，没有的类型不占位。
+     */
+    var cacheBadges by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+
     var cacheLimitMb by mutableStateOf(DerivedCache.DEFAULT_LIMIT_MB)
         private set
+
+    companion object {
+        const val BADGE_ACEX = 1
+        const val BADGE_NATIVE = 2
+        const val BADGE_WEB = 4
+    }
 
     init {
         refresh()
@@ -131,9 +153,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 store.delete(shas)
-                // 同一源文件分别有原生模型缓存和 Web DXF 转换缓存，删除时两边一起清理。
+                // 同一源文件分别有原生模型、Web DXF 转换缓存和 ACEX 极速包，删除时一起清理。
                 cache.delete(shas)
                 WebDxfCacheStore.deleteForSourceShas(getApplication(), shas)
+                WebAcexStore.deleteForSourceShas(getApplication(), shas)
             }
             files = withContext(Dispatchers.IO) { store.list() }
             refreshCache()
@@ -143,18 +166,35 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshCache() {
         viewModelScope.launch {
+            val shas = files.map { it.sha }
             val stats = withContext(Dispatchers.IO) {
                 val nativeBytes = cache.totalBytes()
                 val nativeCount = cache.count()
                 val web = WebDxfCacheStore.stats(getApplication())
                 val tempBytes = WebDxfCacheStore.tempSourceBytes(getApplication())
+                val acex = WebAcexStore.stats(getApplication())
+                val badges = HashMap<String, Int>()
+                shas.forEach { sha ->
+                    var mask = 0
+                    if (runCatching { WebAcexStore.has(getApplication(), sha) }.getOrDefault(false)) {
+                        mask = mask or BADGE_ACEX
+                    }
+                    if (runCatching { cache.has(sha) }.getOrDefault(false)) {
+                        mask = mask or BADGE_NATIVE
+                    }
+                    if (webDxfReady(sha)) mask = mask or BADGE_WEB
+                    if (mask != 0) badges[sha] = mask
+                }
                 CacheStats(
                     nativeBytes = nativeBytes,
                     nativeCount = nativeCount,
                     webBytes = web.bytes,
                     webCount = web.count,
                     tempBytes = tempBytes,
-                    limitMb = cache.limitMb()
+                    acexBytes = acex.bytes,
+                    acexCount = acex.packages,
+                    limitMb = cache.limitMb(),
+                    badges = badges
                 )
             }
             nativeCacheBytes = stats.nativeBytes
@@ -162,10 +202,21 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             webCacheBytes = stats.webBytes
             webCacheCount = stats.webCount
             tempCacheBytes = stats.tempBytes
-            cacheBytes = stats.nativeBytes + stats.webBytes + stats.tempBytes
-            cacheCount = stats.nativeCount + stats.webCount
+            acexCacheBytes = stats.acexBytes
+            acexCacheCount = stats.acexCount
+            cacheBytes = stats.nativeBytes + stats.webBytes + stats.tempBytes + stats.acexBytes
+            cacheCount = stats.nativeCount + stats.webCount + stats.acexCount
             cacheLimitMb = stats.limitMb
+            cacheBadges = stats.badges
         }
+    }
+
+    /** Web/DXF 缓存是否已完整落盘：目录下存在非 .part 的 dxf 即视为可用。 */
+    private fun webDxfReady(sha: String): Boolean {
+        val dir = File(getApplication<Application>().filesDir, "web-dxf/$sha")
+        return dir.listFiles()?.any {
+            it.isFile && it.name.endsWith(".dxf") && it.length() > 0L
+        } == true
     }
 
     fun updateCacheLimit(mb: Int) {
@@ -182,6 +233,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 cache.clear()
                 WebDxfCacheStore.clearAll(getApplication())
                 WebDxfCacheStore.clearTempSources(getApplication())
+                WebAcexStore.clearAll(getApplication())
             }
             refreshCache()
             message = "缓存已清理"
@@ -200,7 +252,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val webBytes: Long,
         val webCount: Int,
         val tempBytes: Long,
-        val limitMb: Int
+        val acexBytes: Long,
+        val acexCount: Int,
+        val limitMb: Int,
+        val badges: Map<String, Int>
     )
 
     private fun buildMessage(outcome: Importer.Outcome): String {

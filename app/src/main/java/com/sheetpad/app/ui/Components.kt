@@ -131,7 +131,8 @@ fun FileRow(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onToggleFavorite: () -> Unit
+    onToggleFavorite: () -> Unit,
+    cacheBadges: Int = 0
 ) {
     val shape = RoundedCornerShape(13.dp)
     Row(
@@ -176,11 +177,17 @@ fun FileRow(
                         letterSpacing = 0.5.sp
                     )
                 }
+                if (cacheBadges != 0) {
+                    Spacer(Modifier.width(6.dp))
+                    CacheBadgeIcons(cacheBadges)
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "${formatSize(file.size)}  ·  ${formatTime(file.savedAt)}",
                     fontSize = 12.sp,
-                    color = Palette.sub
+                    color = Palette.sub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -233,6 +240,43 @@ fun FileRow(
                     modifier = Modifier.size(20.dp)
                 )
             }
+        }
+    }
+}
+
+/**
+ * 首页文件行缓存角标。固定顺序：闪电=ACEX 极速包（天青）、芯片=原生模型（绿）、
+ * 层叠图纸=Web/DXF 转换缓存（琥珀）；只渲染已存在的缓存，没有的不占位。
+ * 位掩码与 [HomeViewModel] 的 BADGE_* 一致。
+ */
+@Composable
+fun CacheBadgeIcons(mask: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (mask and 1 != 0) {
+            Icon(
+                painterResource(R.drawable.ic_sp_bolt),
+                contentDescription = "已有极速缓存",
+                tint = Color(0xFF1FA8E4),
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        if (mask and 2 != 0) {
+            if (mask and 1 != 0) Spacer(Modifier.width(4.dp))
+            Icon(
+                painterResource(R.drawable.ic_sp_chip),
+                contentDescription = "已有原生缓存",
+                tint = Color(0xFF5FD39A),
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        if (mask and 4 != 0) {
+            if (mask and 3 != 0) Spacer(Modifier.width(4.dp))
+            Icon(
+                painterResource(R.drawable.ic_sp_layers_doc),
+                contentDescription = "已有 Web 转换缓存",
+                tint = Color(0xFFE7B36A),
+                modifier = Modifier.size(13.dp)
+            )
         }
     }
 }

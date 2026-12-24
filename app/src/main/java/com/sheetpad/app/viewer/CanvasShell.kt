@@ -106,10 +106,11 @@ fun CanvasShell(
                             background = SHELL_CHIP_BG,
                             borderColor = SHELL_CHIP_LINE
                         ) {
+                            // v1.2.02：当前是原生内核，按钮显示芯片（绿）；点击切到 Web。
                             Icon(
-                                painterResource(R.drawable.ic_kernel_switch),
-                                contentDescription = "切换查看内核",
-                                tint = Palette.accent,
+                                painterResource(R.drawable.ic_sp_chip),
+                                contentDescription = "切换到 Web 内核",
+                                tint = Color(0xFF5FD39A),
                                 modifier = Modifier.size(20.dp)
                             )
                         }

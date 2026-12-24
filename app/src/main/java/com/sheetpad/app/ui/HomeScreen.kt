@@ -321,7 +321,8 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                                 onLongClick = {
                                     if (!multi) enterMulti(file.sha) else toggle(file.sha)
                                 },
-                                onToggleFavorite = { vm.toggleFavorite(file) }
+                                onToggleFavorite = { vm.toggleFavorite(file) },
+                                cacheBadges = vm.cacheBadges[file.sha] ?: 0
                             )
                         }
                         // v1.0.24：尾部占位整条删掉（96dp → 8dp → 0）。
@@ -470,6 +471,8 @@ fun HomeScreen(vm: HomeViewModel, onOpen: (LibraryFile) -> Unit) {
                 webCacheBytes = vm.webCacheBytes,
                 webCacheCount = vm.webCacheCount,
                 tempCacheBytes = vm.tempCacheBytes,
+                acexCacheBytes = vm.acexCacheBytes,
+                acexCacheCount = vm.acexCacheCount,
                 cacheLimitMb = vm.cacheLimitMb,
                 onSetLimit = { vm.updateCacheLimit(it) },
                 onClearCache = { vm.clearCache() },
@@ -881,6 +884,8 @@ private fun SettingsSheet(
     webCacheBytes: Long,
     webCacheCount: Int,
     tempCacheBytes: Long,
+    acexCacheBytes: Long,
+    acexCacheCount: Int,
     cacheLimitMb: Int,
     onSetLimit: (Int) -> Unit,
     onClearCache: () -> Unit,
@@ -918,6 +923,8 @@ private fun SettingsSheet(
                 webCacheBytes = webCacheBytes,
                 webCacheCount = webCacheCount,
                 tempCacheBytes = tempCacheBytes,
+                acexCacheBytes = acexCacheBytes,
+                acexCacheCount = acexCacheCount,
                 cacheLimitMb = cacheLimitMb,
                 onSetLimit = onSetLimit,
                 onClearCache = onClearCache,
@@ -1043,6 +1050,8 @@ private fun CacheSettingsScreen(
     webCacheBytes: Long,
     webCacheCount: Int,
     tempCacheBytes: Long,
+    acexCacheBytes: Long,
+    acexCacheCount: Int,
     cacheLimitMb: Int,
     onSetLimit: (Int) -> Unit,
     onClearCache: () -> Unit,
@@ -1054,6 +1063,7 @@ private fun CacheSettingsScreen(
     val nativeText = formatSize(nativeCacheBytes)
     val webText = formatSize(webCacheBytes)
     val tempText = formatSize(tempCacheBytes)
+    val acexText = formatSize(acexCacheBytes)
 
     Column(
         Modifier
@@ -1125,6 +1135,7 @@ private fun CacheSettingsScreen(
                     Spacer(Modifier.height(2.dp))
                     Text("原生模型 $nativeText · $nativeCacheCount 张", fontSize = 11.sp, color = Palette.sub)
                     Text("Web 转换 $webText · $webCacheCount 张", fontSize = 11.sp, color = Palette.sub)
+                    Text("极速包 $acexText · $acexCacheCount 个", fontSize = 11.sp, color = Palette.sub)
                     if (tempCacheBytes > 0L) {
                         Text("临时打开文件 $tempText", fontSize = 11.sp, color = Palette.sub)
                     }
@@ -1156,9 +1167,9 @@ private fun CacheSettingsScreen(
     }
     if (confirmClear) {
         val detail = buildString {
-            append("将删除总占用 $cacheText 的缓存：原生模型 $nativeText、Web 转换 $webText")
+            append("将删除总占用 $cacheText 的缓存：原生模型 $nativeText、Web 转换 $webText、极速包 $acexText")
             if (tempCacheBytes > 0L) append("、临时文件 $tempText")
-            append("。下次打开需要重新解析或转换，图纸本身不会被删除。")
+            append("。下次打开需要重新解析、转换或生成极速包，图纸本身不会被删除。")
         }
         CacheClearDialog(
             text = detail,
@@ -1177,6 +1188,7 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var engine by remember { mutableStateOf(ViewerPrefs.dwgEngine(context)) }
     var renderWorker by remember { mutableStateOf(ViewerPrefs.webRenderWorkerExperimental(context)) }
+    var fullAcex by remember { mutableStateOf(ViewerPrefs.acexFullCacheExperimental(context)) }
 
     Column(
         Modifier
@@ -1213,6 +1225,9 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
             ViewerEngineCard(
                 title = "Web 内核",
                 desc = "复杂天正图纸、布局切换与测量",
+                iconRes = R.drawable.ic_sp_layers_doc,
+                iconTint = Color(0xFFE7B36A),
+                iconBg = Color(0x21E7B36A),
                 selected = engine == ViewerPrefs.ENGINE_WEB,
                 onClick = {
                     ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
@@ -1223,6 +1238,9 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
             ViewerEngineCard(
                 title = "原生内核",
                 desc = "标准 DWG 打开更快，DXF 始终使用该内核",
+                iconRes = R.drawable.ic_sp_chip,
+                iconTint = Color(0xFF5FD39A),
+                iconBg = Color(0x215FD39A),
                 selected = engine == ViewerPrefs.ENGINE_NATIVE,
                 onClick = {
                     ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_NATIVE)
@@ -1252,6 +1270,30 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
                     }
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            // v1.2.02 方案 B：全量极速缓存实验，默认关闭。关闭时仍有大图/二次打开/高耗时智能固化。
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Palette.card)
+                    .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("全量极速缓存实验", fontSize = 15.sp, color = Palette.text)
+                    Spacer(Modifier.height(3.dp))
+                    Text("开启后中小图纸空闲时也生成极速包；更占空间，首次仍需转换", fontSize = 12.sp, color = Palette.sub)
+                }
+                Switch(
+                    checked = fullAcex,
+                    onCheckedChange = { enabled ->
+                        fullAcex = enabled
+                        ViewerPrefs.setAcexFullCacheExperimental(context, enabled)
+                    }
+                )
+            }
             Spacer(Modifier.height(14.dp))
             Text(
                 "切换后重新打开图纸生效。",
@@ -1268,6 +1310,9 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
 private fun ViewerEngineCard(
     title: String,
     desc: String,
+    iconRes: Int,
+    iconTint: Color,
+    iconBg: Color,
     selected: Boolean,
     onClick: () -> Unit
 ) {
@@ -1285,6 +1330,21 @@ private fun ViewerEngineCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        Box(
+            Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp, color = Palette.text)
             Spacer(Modifier.height(3.dp))

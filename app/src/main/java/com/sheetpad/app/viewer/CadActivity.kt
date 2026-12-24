@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -147,11 +148,14 @@ class CadActivity : ComponentActivity() {
  */
 private const val ACEX_ENABLED = true
 
-/** 小于该体积的 DWG 不生成/不命中 ACEX，维持 v1.1.15 的转换缓存链路。 */
+/** 大图自动固化 ACEX 的体积门槛（方案 A 现有策略）；已有极速包的命中不受此限。 */
 private const val ACEX_MIN_SOURCE_BYTES = 8L * 1024 * 1024
 
 /** 源文件大于该体积时不再调度延迟 dxfOut（20MB 图 dxfOut 约 111MB，序列化必被缓存上限拒绝且白卡数秒）。 */
 private const val DXF_DELAYED_EXPORT_MAX_SOURCE_BYTES = 6L * 1024 * 1024
+
+/** v1.2.02 方案 C：非大图首次打开首帧超过该秒数，也在空闲后固化极速包。 */
+private const val ACEX_ADOPT_SLOW_SECONDS = 8.0
 
 /**
  * v1.2.01：ACEX 自动导出的原生兜底延迟。前端还会再等“几何转换稳定 + 手势静默”，
@@ -203,6 +207,9 @@ class WebDwgShellActivity : ComponentActivity() {
     private var lastWebPhase = ""
     private var dxfCacheStore: WebDxfCacheStore? = null
     private var acexMode = false
+
+    /** ACEX 网页底部工具条实测占位（dp），用于把完成提示停在工具条上方 3dp。 */
+    private var acexChromeDp by mutableStateOf(0f)
 
     /** 首帧快照（v1.1.0）：上次渲染画面先顶上屏，真场景建好后再淡出。 */
     private var snapshotView: ImageView? = null
@@ -265,6 +272,8 @@ class WebDwgShellActivity : ComponentActivity() {
                         },
                         onPanelLayout = { panel = if (panel == 2) 0 else 2 },
                         acexMode = acexMode,
+                        acexChromeDp = acexChromeDp,
+                        onShare = { shareSourceFile() },
                         onClearMeasure = {
                             measure = false
                             evalString("window.Sheetpad?.clearMeasure?.()")
@@ -380,13 +389,14 @@ class WebDwgShellActivity : ComponentActivity() {
         forceCompatDwg: Boolean
     ) {
         if (webView != null) return
-        // v1.2.0：ACEX 极速包仅对大 DWG 启用；小图走 v1.1.15 已验证的转换/DXF 缓存链路。
+        // v1.2.02：命中与“是否自动生成”解耦——只要已有合法极速包就直接用，不再受 8MB 门槛限制；
+        // 生成资格（大小/全量实验/二次打开/高耗时）在首帧后的调度处单独判断。
         // disableAcex 是坏包自动回退时带的一次性标志，避免删包重启后再次命中。
         val sourceSize = sourceFile?.length() ?: file.length()
-        val acexEligible = ACEX_ENABLED &&
+        val acexPackage = if (ACEX_ENABLED &&
             !disableAcex &&
-            sourceSize >= ACEX_MIN_SOURCE_BYTES
-        val acexPackage = if (acexEligible && WebAcexStore.has(applicationContext, cacheKey)) {
+            WebAcexStore.has(applicationContext, cacheKey)
+        ) {
             appendLog("acex cache hit (source=${sourceSize / 1024 / 1024}MB)")
             WebAcexStore.dir(applicationContext, cacheKey)
         } else {
@@ -412,6 +422,7 @@ class WebDwgShellActivity : ComponentActivity() {
                 scheduleReadyCheck(300)
             },
             onLog = ::appendLog,
+            onChromeInset = { dp -> acexChromeDp = dp },
             onWasmFailed = { detail ->
                 appendLog("wasm unavailable: $detail")
                 val source = sourceFile
@@ -724,40 +735,63 @@ class WebDwgShellActivity : ComponentActivity() {
         }
         val elapsedText = String.format(java.util.Locale.US, "%.1f", elapsedSeconds)
         if (acexMode) {
-            note = "ACEX 预渲染缓存，首帧用时 ${elapsedText}s"
+            note = "极速包 · ${elapsedText}s"
             return
         }
+        // v1.2.02：完成提示压成一行短文案，技术细节仍在诊断面板。
         note = when {
-            cacheHit -> "Web 缓存命中，图形构建与首帧用时 ${elapsedText}s"
-            forceCompatDwg -> "DWG 兼容转换、图形构建与首帧用时 ${elapsedText}s"
-            else -> "DWG 解析、图形构建与首帧用时 ${elapsedText}s"
+            cacheHit -> "缓存命中 · ${elapsedText}s"
+            forceCompatDwg -> "兼容转换 · ${elapsedText}s"
+            else -> "打开用时 ${elapsedText}s"
         }
         if (cacheWriterEnabled && cacheKey != null) {
-            val key = cacheKey
+            // cacheKey 是可变成员，这里用非空取值固定成本次调度的局部键。
+            val key = cacheKey ?: return
             val sourceBytes = sourceFile?.length() ?: 0L
-            // v1.2.0：大文件 dxfOut 可达上百 MB 且必被 DXF 缓存上限拒绝，还会在用户停手时
-            // 白卡主线程数秒；超过阈值不再调度延迟 DXF 导出，改走 ACEX 极速包。
-            if (sourceBytes <= DXF_DELAYED_EXPORT_MAX_SOURCE_BYTES) {
-                mainHandler.postDelayed({
-                    appendLog("dxf cache export scheduled")
-                    evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
-                }, 60000)
-            } else {
-                appendLog("skip delayed dxfOut for large source (${sourceBytes / 1024 / 1024}MB)")
+
+            // v1.2.02 缓存固化策略：
+            //  A 现有：大图（≥8MB）空闲后生成极速包；
+            //  B 实验：查看设置里开启“全量极速缓存”后，不限大小尝试；
+            //  C 智能：同一图纸第二次打开，或本次首帧明显偏慢（≥8s），也在空闲后固化。
+            // 已在 ACEX 包模式时上面提前 return，不会走到这里重复打包。
+            val openCount = ViewerPrefs.bumpAcexOpenCount(applicationContext, key)
+            val fullExperiment = ViewerPrefs.acexFullCacheExperimental(applicationContext)
+            val largeSource = sourceBytes >= ACEX_MIN_SOURCE_BYTES
+            val slowFirstFrame = elapsedSeconds >= ACEX_ADOPT_SLOW_SECONDS
+            val adoptReason = when {
+                largeSource -> "large"
+                fullExperiment -> "full-experiment"
+                openCount >= 2 -> "reopen#$openCount"
+                slowFirstFrame -> "slow-${elapsedText}s"
+                else -> null
             }
-            // v1.2.0：仅大 DWG 在空闲后生成 ACEX 极速包；小图走 DXF 缓存即可，避免额外包体与 UI 形态切换。
-            // v1.2.01：延迟缩短并加失败退避，避免低内存大图每次打开都在后台打包 OOM。
-            if (ACEX_ENABLED && sourceBytes >= ACEX_MIN_SOURCE_BYTES && key != null) {
+            val adoptWanted = ACEX_ENABLED && adoptReason != null
+            val acexAllowed = adoptWanted &&
+                WebAcexExportPolicy.shouldAutoExport(applicationContext, key)
+
+            if (adoptWanted && !acexAllowed) {
+                val mins = WebAcexExportPolicy.backoffRemainingMs(applicationContext, key) / 60000L
+                appendLog("acex export backed off ($adoptReason), retry after ${mins}min")
+            } else if (acexAllowed) {
                 val acexKey = key
-                if (!WebAcexExportPolicy.shouldAutoExport(applicationContext, acexKey)) {
-                    val mins = WebAcexExportPolicy.backoffRemainingMs(applicationContext, acexKey) / 60000L
-                    appendLog("acex export backed off, retry after ${mins}min")
-                } else {
+                mainHandler.postDelayed({
+                    appendLog("acex export scheduled ($adoptReason)")
+                    evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(acexKey)})")
+                }, ACEX_EXPORT_DELAY_MS)
+            }
+
+            // DXF 延迟导出只留给“小文件且本次不固化极速包”的情况，避免 dxfOut 与 ACEX 打包
+            // 在用户停手时并发抢占主线程/内存。
+            when {
+                acexAllowed ->
+                    appendLog("skip delayed dxfOut: acex adoption scheduled ($adoptReason)")
+                sourceBytes <= DXF_DELAYED_EXPORT_MAX_SOURCE_BYTES ->
                     mainHandler.postDelayed({
-                        appendLog("acex export scheduled")
-                        evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(acexKey)})")
-                    }, ACEX_EXPORT_DELAY_MS)
-                }
+                        appendLog("dxf cache export scheduled")
+                        evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
+                    }, 60000)
+                else ->
+                    appendLog("skip delayed dxfOut for large source (${sourceBytes / 1024 / 1024}MB)")
             }
         }
     }
@@ -766,6 +800,37 @@ class WebDwgShellActivity : ComponentActivity() {
         evalString("window.Sheetpad?.getDiagnostics?.()") { jsonText ->
             if (!jsonText.isNullOrBlank()) appendLog("diagnostics: $jsonText")
         }
+    }
+
+    /**
+     * v1.2.02：看图页三点菜单只保留「分享文件」。库内原件在 FileProvider 的 sheetpad/ 下可直接分享；
+     * 外部打开/缓存副本先复制到 cache/shared（file_paths 已声明），避免路径未暴露导致分享失败。
+     */
+    private fun shareSourceFile() {
+        val src = sourceFile
+        if (src == null || !src.isFile || src.length() <= 0L) {
+            appendLog("share skipped: source missing")
+            return
+        }
+        val canDirect = runCatching {
+            src.canonicalPath.contains("/sheetpad/")
+        }.getOrDefault(false)
+        val target = if (canDirect) {
+            src
+        } else {
+            val dir = File(cacheDir, "shared").apply { mkdirs() }
+            val safe = src.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "drawing.dwg" }
+            val out = File(dir, safe)
+            runCatching {
+                src.inputStream().use { input -> out.outputStream().use { output -> input.copyTo(output) } }
+                out
+            }.getOrElse {
+                appendLog("share copy failed: ${it.message}")
+                return
+            }
+        }
+        val ok = com.sheetpad.app.data.ShareActions.shareFiles(this, listOf(target))
+        if (!ok) appendLog("share failed: no receiving app or provider error")
     }
 
     override fun onDestroy() {
@@ -807,10 +872,13 @@ private fun WebDwgShellOverlay(
     onPickLayer: (String) -> Unit,
     onPickLayout: (String) -> Unit,
     onUseNative: () -> Unit,
-    acexMode: Boolean = false
+    onShare: () -> Unit = {},
+    acexMode: Boolean = false,
+    acexChromeDp: Float = 0f
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var menuOpen by remember { mutableStateOf(false) }
     // 空白但不报错时没有入口看日志，真机问题就无法定位。这里给一个常显的「诊断」入口。
     var showDiagnostics by remember { mutableStateOf(false) }
     // v1.1.12：诊断日志一键复制到剪贴板，方便直接发出来。
@@ -855,6 +923,20 @@ private fun WebDwgShellOverlay(
         }
 
         if (error == null) {
+            // v1.2.02：加载进度移到状态栏与胶囊之间，主题色细条；不再在底部堆状态/JSON。
+            if (!ready) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 1.dp, start = 14.dp, end = 14.dp)
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = Palette.accent,
+                    trackColor = Color(0x14FFFFFF)
+                )
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -880,67 +962,106 @@ private fun WebDwgShellOverlay(
                     )
                 }
 
-                Box(
-                    Modifier
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(21.dp))
-                        .background(SHELL_CHIP_BG)
-                        .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
-                        .clickable { showDiagnostics = true }
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("诊断", fontSize = 12.sp, color = Palette.sub)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(21.dp))
+                            .background(SHELL_CHIP_BG)
+                            .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
+                            .clickable { showDiagnostics = true }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("诊断", fontSize = 12.sp, color = Palette.sub)
+                    }
+                    val brief = if (ready) null else briefLoadingText(status)
+                    if (brief != null) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            brief,
+                            fontSize = 10.sp,
+                            color = Palette.sub,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 230.dp)
+                        )
+                    }
                 }
 
-                Box(
-                    Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(21.dp))
-                        .background(SHELL_CHIP_BG)
-                        .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
-                        .clickable(onClick = onUseNative),
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        painterResource(R.drawable.ic_kernel_switch),
-                        contentDescription = "切换到原生内核",
-                        tint = Palette.accent,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    // 当前是 Web/ACEX 内核，按钮显示层叠图纸；点击切到原生。
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(21.dp))
+                            .background(SHELL_CHIP_BG)
+                            .border(androidx.compose.foundation.BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
+                            .clickable(onClick = onUseNative),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_sp_layers_doc),
+                            contentDescription = "切换到原生内核",
+                            tint = WEB_KIND_COLOR,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Box {
+                        Box(
+                            Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(21.dp))
+                                .background(if (menuOpen) Color(0xF21B3A48) else SHELL_CHIP_BG)
+                                .border(
+                                    androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (menuOpen) Palette.accentLine else SHELL_CHIP_LINE
+                                    ),
+                                    RoundedCornerShape(21.dp)
+                                )
+                                .clickable { menuOpen = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_more),
+                                contentDescription = "更多",
+                                tint = Palette.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        androidx.compose.material3.DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                            modifier = Modifier
+                                .width(168.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFA10161B))
+                                .border(
+                                    androidx.compose.foundation.BorderStroke(1.dp, Color(0x1AFFFFFF)),
+                                    RoundedCornerShape(12.dp)
+                                )
+                        ) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("分享文件", fontSize = 13.5.sp, color = Palette.text) },
+                                onClick = {
+                                    menuOpen = false
+                                    onShare()
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        if (prepared != null && !ready && error == null) {
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 28.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(status, fontSize = 11.sp, color = Palette.sub, textAlign = TextAlign.Center)
-                if (lastLog.isNotBlank()) {
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        lastLog,
-                        fontSize = 9.sp,
-                        color = Color(0x668A97A3),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                }
-                Spacer(Modifier.height(9.dp))
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = Palette.accent,
-                    trackColor = Color(0x14FFFFFF)
-                )
-            }
-        }
+        // v1.2.02：加载状态/进度移到顶部（诊断胶囊下方 + 状态栏细条），
+        // 原始 phase/JSON 只保留在「诊断」面板，不再在画布底部堆叠。
 
         if (showDiagnostics) {
             Box(
@@ -1048,14 +1169,43 @@ private fun WebDwgShellOverlay(
         }
 
         localNote?.let { text ->
-            Box(
+            // v1.2.02：提示不能压在底部功能胶囊上。ACEX 工具条是网页 DOM，高度由前端实测回传；
+            // 普通 Web 原生工具区用固定避让；均在功能条上方再留 3dp。
+            val noteModifier = if (acexMode) {
+                val chrome = (if (acexChromeDp > 0f) acexChromeDp else 92f).dp
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 92.dp)
-            ) {
+                    .padding(bottom = chrome + 3.dp)
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 96.dp)
+            }
+            Box(noteModifier) {
                 MessagePill(text)
             }
         }
+    }
+}
+
+/** Web/ACEX 内核标识色（层叠图纸，琥珀）；原生芯片绿见 CanvasShell。 */
+private val WEB_KIND_COLOR = Color(0xFFE7B36A)
+
+/** 顶部诊断下方的一句话状态：去掉实体数/耗时等技术细节，完整内容在诊断面板。 */
+private fun briefLoadingText(status: String?): String? {
+    val s = status?.trim().orEmpty()
+    if (s.isBlank()) return null
+    return when {
+        s.contains("兼容转换") || s.contains("转换 DWG") -> "正在兼容转换…"
+        s.contains("缓存 DXF") && (s.contains("构建") || s.contains("图形")) -> "正在构建图形…"
+        s.contains("解析 Web 缓存") || s.contains("读取 Web") || s.contains("缓存") -> "正在读取缓存…"
+        s.contains("构建") || s.contains("图形与文字") -> "正在构建图形…"
+        s.contains("补全文字") -> "正在补全文字…"
+        s.contains("取景") || s.contains("首帧") || s.contains("渲染") -> "正在渲染…"
+        s.contains("解析") || s.contains("DWG") -> "正在解析图纸…"
+        s.contains("打开") -> "正在打开…"
+        else -> s.take(14)
     }
 }
 
@@ -2531,6 +2681,44 @@ internal object WebAcexStore {
     fun delete(context: Context, key: String) {
         dir(context, key).deleteRecursively()
     }
+
+    data class Stats(val bytes: Long, val packages: Int)
+
+    /** 占用统计：统计 web-acex 根下全部文件（含未完成/待清理临时块），与清理口径一致。 */
+    fun stats(context: Context): Stats {
+        val root = File(context.filesDir, ACEX_DIR_NAME)
+        val dirs = root.listFiles()?.filter { it.isDirectory } ?: return Stats(0L, 0)
+        var bytes = 0L
+        dirs.forEach { bytes += folderSize(it) }
+        // 根目录散文件（分块临时文件等）也计入。
+        root.listFiles()?.filter { it.isFile }?.forEach { bytes += it.length() }
+        return Stats(bytes, dirs.size)
+    }
+
+    fun clearAll(context: Context) {
+        val root = File(context.filesDir, ACEX_DIR_NAME)
+        root.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    /** 删除首页文件时按内容 SHA 连带清理极速包（库缓存键即 SHA；兼容带后缀的键）。 */
+    fun deleteForSourceShas(context: Context, shas: Collection<String>) {
+        val targets = shas.map { it.lowercase() }.toSet()
+        if (targets.isEmpty()) return
+        val root = File(context.filesDir, ACEX_DIR_NAME)
+        root.listFiles()?.filter { it.isDirectory }?.forEach { folder ->
+            val name = folder.name.lowercase()
+            val match = name in targets || targets.any { sha ->
+                name.startsWith("$sha-") || name.startsWith("${sha}_") || name.startsWith("$sha|")
+            }
+            if (match) runCatching { folder.deleteRecursively() }
+        }
+    }
+
+    /** 首页角标：在给定 SHA 中找出已有合法极速包的集合。 */
+    fun cachedShas(context: Context, shas: Collection<String>): Set<String> {
+        if (shas.isEmpty()) return emptySet()
+        return shas.filter { sha -> runCatching { has(context, sha) }.getOrDefault(false) }.toSet()
+    }
 }
 
 /**
@@ -2604,7 +2792,8 @@ private fun createDwgCanvasWebView(
     onWasmFailed: (String) -> Unit = {},
     onCreated: (WebView) -> Unit,
     onFirstFrame: () -> Unit,
-    acexDir: File? = null
+    acexDir: File? = null,
+    onChromeInset: (Float) -> Unit = {}
 ): WebView {
     val acexMode = acexDir != null
     val webView = WebView(context)
@@ -2761,6 +2950,15 @@ private fun createDwgCanvasWebView(
         fun abortDxfCache(key: String?, reason: String?) {
             if (!cacheWriterEnabled || key != cacheKey || cacheStore == null) return
             cacheStore.abort(key, reason)
+        }
+
+        /** v1.2.02：ACEX 网页底部工具条实测占位（CSS px），转 dp 供完成提示避让。 */
+        @JavascriptInterface
+        fun acexChromeInset(cssPx: Float) {
+            if (cssPx <= 0f || cssPx > 800f) return
+            val density = context.resources.displayMetrics.density.coerceAtLeast(0.01f)
+            val dp = (cssPx / density).coerceIn(48f, 360f)
+            webView.post { onChromeInset(dp) }
         }
 
         /** v1.1.15：wasm 字节分块下发，JS 侧组装后直接喂给 emscripten，绕开 HTTP 资源加载。 */

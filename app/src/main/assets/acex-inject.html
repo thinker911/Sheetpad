@@ -72,6 +72,11 @@ html,body{background:#0B1013 !important;}
 .ml-ex-ui-dropdown *::-webkit-scrollbar{width:6px;height:6px;}
 .ml-ex-ui-dock-panel *::-webkit-scrollbar-thumb,
 .ml-ex-ui-dropdown *::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:3px;}
+
+/* v1.2.02：按用户要求隐藏 ACEX 自带的分块加载浮层与左下角坐标系指示。
+   类名随 mlight 版本混淆，实际节点由脚本按文案/位置打 data-sp-hide 标记。 */
+[data-sp-hide="loading"],
+[data-sp-hide="axis"]{display:none !important;}
 </style>
 <script data-sheetpad-acex-i18n="1">
 (function(){
@@ -165,7 +170,159 @@ html,body{background:#0B1013 !important;}
     },true);
   }
 
-  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){start();installNetGuard();});
-  else {start();installNetGuard();}
+  // ===== Sheetpad v1.2.02：只读查看手感与元素收敛 =====
+  // 1) 隐藏“正在加载几何 x/y”分块浮层（原生顶部已有进度，避免重复且与状态栏重叠）；
+  // 2) 隐藏左下角 X/Y 坐标系指示（仅处理 DOM 文本型轴，GL 内绘无法从此隐藏时静默跳过）；
+  // 3) 尽量把相机缩放速度对齐主 Web（0.7），找不到控制器不报错；
+  // 4) 实测底部工具条占位高度回传原生，让提示胶囊停在工具条上方 3dp。
+  function tuneLog(msg){
+    try{
+      var h=window.SheetpadNative;
+      if(h&&typeof h.onLog==="function")h.onLog("acex-tune: "+msg);
+    }catch(e){}
+  }
+  function hideLoadingOverlays(root){
+    try{
+      var nodes=(root||document.body).querySelectorAll? (root.querySelectorAll("*")||[]):[];
+      for(var i=0;i<nodes.length;i++){
+        var el=nodes[i];
+        if(el.getAttribute&&el.getAttribute("data-sp-hide")==="loading")continue;
+        var t=el.textContent||"";
+        if(el.children.length<=3 && /正在加载几何|Loading geometry/i.test(t) && t.length<60){
+          var p=el;
+          for(var up=0;up<6&&p;up++){
+            var st=getComputedStyle(p);
+            if((st.position==="fixed"||st.position==="absolute") &&
+               (parseInt(st.zIndex||"0",10)>=10 || /mask|overlay|loading|spin/i.test(p.className||""))){
+              p.setAttribute("data-sp-hide","loading");
+              break;
+            }
+            p=p.parentElement;
+          }
+          // 找不到遮罩容器时，至少隐藏文案自身所在的小容器
+          if(el.getAttribute("data-sp-hide")!=="loading")el.setAttribute("data-sp-hide","loading");
+        }
+      }
+    }catch(e){}
+  }
+  function hideAxisGizmo(){
+    try{
+      var labels=[];
+      var all=document.querySelectorAll("body *");
+      for(var i=0;i<all.length;i++){
+        var el=all[i];
+        if(el.children.length>1)continue;
+        var tx=(el.textContent||"").replace(/\s+/g,"");
+        if(tx!=="X"&&tx!=="Y")continue;
+        var r=el.getBoundingClientRect();
+        if(r.width===0||r.height===0)continue;
+        // 只认屏幕左下区域的小号轴标签，避免误伤图纸里的文字（图纸文字在 canvas 内）
+        if(r.left>window.innerWidth*0.35||r.top<window.innerHeight*0.55)continue;
+        labels.push(el);
+      }
+      for(var k=0;k<labels.length;k++){
+        var a=labels[k], box=a;
+        // 向上找同时容纳 X、Y 的最小共同容器（轴线+标签整体）
+        for(var u=0;u<4&&box.parentElement;u++){
+          var par=box.parentElement;
+          var pt=(par.textContent||"").replace(/\s+/g,"");
+          if(pt.indexOf("X")>=0&&pt.indexOf("Y")>=0 && par.getBoundingClientRect().width<220){box=par;break;}
+          box=par;
+        }
+        if(box&&box.setAttribute)box.setAttribute("data-sp-hide","axis");
+      }
+    }catch(e){}
+  }
+  var zoomTuned=false;
+  function applyZoomSpeed(){
+    if(zoomTuned)return;
+    try{
+      var ZOOM=0.7, found=0, scanned=0;
+      var seen=new WeakSet();
+      function tuneObject(o,depth){
+        if(!o||typeof o!=="object"||depth>4||seen.has(o)||scanned>2600)return;
+        seen.add(o);scanned++;
+        try{
+          var ctrls=o._cameraControls||o.cameraControls;
+          if(ctrls){
+            var arr=Array.isArray(ctrls)?ctrls:[ctrls];
+            for(var i=0;i<arr.length;i++){
+              var c=arr[i];
+              if(c&&typeof c.zoomSpeed==="number"&&!c.__spZoom){
+                c.__spZoom=1;c.zoomSpeed=ZOOM;found++;
+              }
+            }
+          }
+        }catch(e){}
+        if(depth<3){
+          var keys=["activeLayoutView","_activeLayoutView","curView","layoutView","activeView","view"];
+          for(var k=0;k<keys.length;k++){
+            try{var v=o[keys[k]];if(v&&typeof v==="object")tuneObject(v,depth+1);}catch(e){}
+          }
+        }
+      }
+      // 入口：canvas 所在 Vue 组件链；找不到就放弃，不做事件改写
+      var canvas=document.querySelector("canvas");
+      var node=canvas, comp=null;
+      while(node){
+        if(node.__vueParentComponent){comp=node.__vueParentComponent;break;}
+        node=node.parentElement;
+      }
+      var roots=[];
+      if(comp){
+        var p=comp, guard=0;
+        while(p&&guard++<40){
+          if(p.proxy)roots.push(p.proxy);
+          if(p.setupState)roots.push(p.setupState);
+          if(p.ctx)roots.push(p.ctx);
+          p=p.parent;
+        }
+        if(comp.appContext&&comp.appContext.config&&comp.appContext.config.globalProperties)
+          roots.push(comp.appContext.config.globalProperties);
+      }
+      for(var r=0;r<roots.length;r++)tuneObject(roots[r],0);
+      if(found>0){zoomTuned=true;tuneLog("zoomSpeed="+ZOOM+" x"+found);}
+    }catch(e){tuneLog("zoom tune error "+(e&&e.message));}
+  }
+  var lastInset=-1;
+  function measureChrome(){
+    try{
+      var bar=document.querySelector('[class*="toolbar-in-parent-bottom"]')||
+              document.querySelector(".ml-ex-ui-toolbar-in-parent-bottom")||
+              document.querySelector('[class*="toolbar-host"]');
+      var inset=0;
+      if(bar){
+        var r=bar.getBoundingClientRect();
+        if(r.height>0)inset=Math.max(0,Math.round(window.innerHeight-r.top));
+      }
+      if(inset!==lastInset){
+        lastInset=inset;
+        var h=window.SheetpadNative;
+        if(h&&typeof h.acexChromeInset==="function")h.acexChromeInset(inset);
+      }
+    }catch(e){}
+  }
+  function startTune(){
+    try{
+      var tick=0;
+      var timer=setInterval(function(){
+        tick++;
+        hideLoadingOverlays(document.body);
+        hideAxisGizmo();
+        applyZoomSpeed();
+        measureChrome();
+        if(tick>120)clearInterval(timer); // 约 2 分钟后停止轮询，观察期足够覆盖慢加载
+      },1000);
+      var mo=new MutationObserver(function(){
+        hideLoadingOverlays(document.body);
+        hideAxisGizmo();
+      });
+      mo.observe(document.documentElement,{childList:true,subtree:true});
+      window.addEventListener("resize",measureChrome);
+    }catch(e){tuneLog("start error "+(e&&e.message));}
+  }
+
+  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){start();installNetGuard();startTune();});
+  else {start();installNetGuard();startTune();}
 })();
 </script>
