@@ -468,9 +468,18 @@ public class PdfViewerActivity extends AppCompatActivity {
             pdfOverlay.setPdfView(pdfView);
             pdfOverlay.setOnTextSelectionChangedListener((active, selectedText) -> {
                 if (active) {
-                    showSelectionCapsule();
+                    // 拖动手柄时选区一直在变，这里不再把胶囊弹回来（松手由拖动监听恢复）。
+                    if (!pdfOverlay.isSelectionHandleDragging()) showSelectionCapsule();
                 } else {
                     hideSelectionCapsule();
+                }
+            });
+            // v1.2.15：按住手柄拖动时收起胶囊，避免它压在放大镜/文字上方；松手且选区非空再显示。
+            pdfOverlay.setOnSelectionHandleDragListener(dragging -> {
+                if (dragging) {
+                    hideSelectionCapsule();
+                } else if (pdfOverlay.hasTextSelection()) {
+                    showSelectionCapsule();
                 }
             });
             // 缩放、滚动、拖柄移动时选区矩形持续变化，借助绘制前回调让胶囊贴合选区。

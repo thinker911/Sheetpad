@@ -147,6 +147,13 @@ public class PdfOverlayView extends View {
 
     private OnTextSelectionChangedListener textSelectionChangedListener;
 
+    /** v1.2.15：手柄被按住拖动期间隐藏复制/全选胶囊，松手再显示。 */
+    public interface OnSelectionHandleDragListener {
+        void onSelectionHandleDragChanged(boolean dragging);
+    }
+
+    private OnSelectionHandleDragListener selectionHandleDragListener;
+
     public PdfOverlayView(Context context, AttributeSet attrs) {
         super(context, attrs);
         searchPaint.setColor(0x66FFEB3B);
@@ -181,7 +188,7 @@ public class PdfOverlayView extends View {
         magnifierSelectedBgPaint.setColor(0x2E1FA8E4);
         magnifierSelectedBgPaint.setStyle(Paint.Style.FILL);
         magnifierSelectedTextPaint.setColor(0xFF0B7FB8);
-        magnifierSelectedTextPaint.setTextSize(dp(13f));
+        magnifierSelectedTextPaint.setTextSize(dp(14f));
         magnifierSelectedTextPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         magnifierUnselectedTextPaint.setColor(0xFF6A7783);
         magnifierUnselectedTextPaint.setTextSize(dp(13f));
@@ -359,6 +366,20 @@ public class PdfOverlayView extends View {
         textSelectionChangedListener = listener;
     }
 
+    public void setOnSelectionHandleDragListener(OnSelectionHandleDragListener listener) {
+        selectionHandleDragListener = listener;
+    }
+
+    public boolean isSelectionHandleDragging() {
+        return selectionHandleDragging;
+    }
+
+    private void notifySelectionHandleDrag(boolean dragging) {
+        if (selectionHandleDragListener != null) {
+            selectionHandleDragListener.onSelectionHandleDragChanged(dragging);
+        }
+    }
+
     public void undo() {
         if (!actionStack.isEmpty()) {
             actionStack.pop();
@@ -497,7 +518,9 @@ public class PdfOverlayView extends View {
         selectionHandleTouchOffsetY = 0f;
         activeSelectionHandleCenterViewX = Float.NaN;
         activeSelectionHandleCenterViewY = Float.NaN;
+        boolean wasDragging = selectionHandleDragging;
         selectionHandleDragging = false;
+        if (wasDragging) notifySelectionHandleDrag(false);
     }
 
     /**
@@ -629,7 +652,10 @@ public class PdfOverlayView extends View {
 
                 case MotionEvent.ACTION_MOVE:
                     if (activeSelectionHandle == SelectionHandle.NONE) return false;
-                    selectionHandleDragging = true;
+                    if (!selectionHandleDragging) {
+                        selectionHandleDragging = true;
+                        notifySelectionHandleDrag(true);
+                    }
                     activeSelectionHandleCenterViewX = event.getX() + selectionHandleTouchOffsetX;
                     activeSelectionHandleCenterViewY = event.getY() + selectionHandleTouchOffsetY;
                     updateSelectionHandle(event.getX(), event.getY());
@@ -912,8 +938,11 @@ public class PdfOverlayView extends View {
                 cx - r * 1.02f, cy - r * 0.55f,
                 cx - r, cy);
         // 圆腹（从最左点经下半圆到最右点）。
+        // Android 角度按屏幕坐标顺时针计：180°→0° 逆时针走会经过 90°（正下方），
+        // 取负 sweep 才能画出圆腹的下半圈；用 +180 会绕到 270°（上方），
+        // 结果水滴只剩脖颈、下半圈缺失，看起来“手柄没显示全”。
         RectF oval = new RectF(cx - r, cy - r, cx + r, cy + r);
-        selectionHandlePath.arcTo(oval, 180f, 180f, false);
+        selectionHandlePath.arcTo(oval, 180f, -180f, false);
         // 右侧贝塞尔颈收回尖端。
         selectionHandlePath.cubicTo(
                 cx + r * 1.02f, cy - r * 0.55f,
@@ -1011,9 +1040,12 @@ public class PdfOverlayView extends View {
 
         if (left.isEmpty() && right.isEmpty()) return;
 
-        float padH = dp(12f);
-        float bubbleH = dp(40f);
-        float radius = dp(14f);
+        // v1.2.15：气泡尺寸完全对齐「复制 / 全选」胶囊——同样 14sp 文字、上下 10dp 内边距、
+        // 左右 18dp 内边距、15dp 圆角，看起来是同一种材质同一档大小。
+        float padH = dp(18f);
+        Paint.FontMetrics fm = magnifierSelectedTextPaint.getFontMetrics();
+        float bubbleH = dp(20f) + (fm.descent - fm.ascent);
+        float radius = dp(15f);
         float caretH = dp(6f);
         float caretHalfW = dp(6f);
         float gap = dp(20f);
@@ -1064,7 +1096,6 @@ public class PdfOverlayView extends View {
         magnifierBorderPaint.setStrokeWidth(oldW);
 
         // 文字基线与已选淡青底。
-        Paint.FontMetrics fm = magnifierSelectedTextPaint.getFontMetrics();
         float baseline = bubble.centerY() - (fm.ascent + fm.descent) / 2f;
         float textTop = baseline + fm.ascent;
         float textBottom = baseline + fm.descent;
