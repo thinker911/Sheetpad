@@ -1,6 +1,7 @@
 package com.nless.mypdf.ui;
 
 
+import com.nless.mypdf.core.PdfSelectionGeometry;
 import com.nless.mypdf.core.PdfTextPage;
 import com.nless.mypdf.core.PdfTextReflow;
 import android.content.Context;
@@ -95,6 +96,13 @@ public class PdfOverlayView extends View {
     private final float selectionHandleTouchRadiusPx;
     private final float selectionHandleOutwardOffsetPx;
 
+    // 几何列选择结果缓存：拖柄移动时 onDraw/复制/胶囊定位会反复取同一选区，
+    // 避免每帧对整段字形重做行聚类与中位数计算。
+    private List<Integer> cachedGeomIndices;
+    private PdfTextPage cachedGeomPage;
+    private int cachedGeomStart = -1;
+    private int cachedGeomEnd = -1;
+
     // AndroidPdfViewer 把所有页面排成一条长画布。几百页文档中不能在每次绘制时
     // 重复遍历全部页面，因此缓存每一页在这条画布中的位置。
     private List<PageGeometry> pageGeometryCache = Collections.emptyList();
@@ -129,21 +137,23 @@ public class PdfOverlayView extends View {
         currentSearchPaint.setColor(0x99FF9800);
         currentSearchPaint.setStyle(Paint.Style.FILL);
 
-        textSelectionPaint.setColor(0x6633A1FD);
+        // 选中遮罩：主题青低透明，逐行圆角绘制（见 drawTextSelection）。
+        textSelectionPaint.setColor(0x401FA8E4);
         textSelectionPaint.setStyle(Paint.Style.FILL);
 
+        // 水滴手柄与复制胶囊统一使用 Sheetpad 主题青，不再加白色描边大圆。
         textSelectionHandlePaint.setColor(0xFF1FA8E4);
         textSelectionHandlePaint.setStyle(Paint.Style.FILL);
+        textSelectionHandlePaint.setStrokeCap(Paint.Cap.ROUND);
 
-        textSelectionHandleStrokePaint.setColor(0xFFFFFFFF);
+        textSelectionHandleStrokePaint.setColor(0x00000000);
         textSelectionHandleStrokePaint.setStyle(Paint.Style.STROKE);
-        textSelectionHandleStrokePaint.setStrokeWidth(dp(1.5f));
+        textSelectionHandleStrokePaint.setStrokeWidth(0f);
 
-        selectionHandleRadiusPx = dp(9f);
+        selectionHandleRadiusPx = dp(8f);
         selectionHandleTouchRadiusPx = dp(28f);
-        // 两个手柄始终分别向选区外侧偏移，而不是只在“距离不足”时临时展开。
-        // 这样选区从 1 个字扩展到几个字时，手柄不会在阈值处突然吸回文字边缘。
-        selectionHandleOutwardOffsetPx = dp(28f);
+        // 水滴手柄贴在端点正下方，不再向左右外侧斜拉（旧版斜长杆 + 白圈大圆）。
+        selectionHandleOutwardOffsetPx = dp(0f);
 
         pageGapPaint.setStyle(Paint.Style.FILL);
         pageGapPaint.setColor(context.getColor(com.nless.mypdf.R.color.sp_gap_fill));
@@ -418,6 +428,10 @@ public class PdfOverlayView extends View {
         textSelectionEnd = -1;
         textSelectionAnchorA = -1;
         textSelectionAnchorB = -1;
+        cachedGeomIndices = null;
+        cachedGeomPage = null;
+        cachedGeomStart = -1;
+        cachedGeomEnd = -1;
         resetSelectionDragState();
         notifyTextSelectionChanged();
         invalidate();
@@ -449,13 +463,41 @@ public class PdfOverlayView extends View {
         activeSelectionHandleCenterViewY = Float.NaN;
     }
 
+    /**
+     * 几何修正后的选中字形（视觉行序、窄列去夹带、跨列保留同行）。
+     * 高亮、复制、胶囊定位共用同一集合，保证“所见即所复制”。
+     */
+    private List<Integer> selectedIndices() {
+        if (!hasTextSelection()) return Collections.emptyList();
+        if (cachedGeomIndices != null
+                && cachedGeomPage == selectedTextPage
+                && cachedGeomStart == textSelectionStart
+                && cachedGeomEnd == textSelectionEnd) {
+            return cachedGeomIndices;
+        }
+        List<Integer> indices = PdfSelectionGeometry.select(
+                selectedTextPage, textSelectionStart, textSelectionEnd);
+        cachedGeomIndices = indices;
+        cachedGeomPage = selectedTextPage;
+        cachedGeomStart = textSelectionStart;
+        cachedGeomEnd = textSelectionEnd;
+        return indices;
+    }
+
     public String getSelectedText() {
         if (!hasTextSelection()) return "";
-        return PdfTextReflow.reflowSelection(
-                selectedTextPage,
-                textSelectionStart,
-                textSelectionEnd
-        );
+        // 全选整页保留 PDFBox 原始顺序与既有段落 reflow，避免双栏版面按 y 行混排。
+        if (textSelectionStart == 0
+                && textSelectionEnd == selectedTextPage.glyphs.size() - 1) {
+            return PdfTextReflow.reflowSelection(
+                    selectedTextPage, textSelectionStart, textSelectionEnd);
+        }
+        List<Integer> indices = selectedIndices();
+        if (indices.isEmpty()) return "";
+        // 用几何排序/重建行分隔后的临时页走既有中文 reflow，表格短行与正文规则保持一致。
+        PdfTextPage orderedPage = PdfSelectionGeometry.orderedPage(selectedTextPage, indices);
+        if (orderedPage.glyphs.isEmpty()) return "";
+        return PdfTextReflow.reflowSelection(orderedPage, 0, orderedPage.glyphs.size() - 1);
     }
 
     /**
@@ -467,7 +509,7 @@ public class PdfOverlayView extends View {
         if (geometry == null) return false;
 
         RectF union = null;
-        for (int i = textSelectionStart; i <= textSelectionEnd; i++) {
+        for (int i : selectedIndices()) {
             RectF rect = toPageRect(selectedTextPage.glyphs.get(i).normalizedBounds, geometry);
             if (union == null) union = new RectF(rect);
             else union.union(rect);
@@ -753,27 +795,32 @@ public class PdfOverlayView extends View {
         canvas.save();
         canvas.translate(geometry.left, geometry.top);
 
-        RectF merged = null;
-        int mergedLine = Integer.MIN_VALUE;
-        for (int i = textSelectionStart; i <= textSelectionEnd; i++) {
-            PdfTextPage.Glyph glyph = selectedTextPage.glyphs.get(i);
-            RectF rect = toPageRect(glyph.normalizedBounds, geometry);
-            if (merged == null) {
-                merged = new RectF(rect);
-                mergedLine = glyph.lineIndex;
-                continue;
+        // 按几何视觉行逐行画圆角遮罩：每行统一按字高微扩，避免旧逻辑把跨行/异列
+        // 字形 union 成错位大矩形。orderedPage 的 lineIndex 已按视觉行重新编号。
+        List<Integer> indices = selectedIndices();
+        if (!indices.isEmpty()) {
+            PdfTextPage orderedPage = PdfSelectionGeometry.orderedPage(selectedTextPage, indices);
+            RectF rowRect = null;
+            float rowHeight = 0f;
+            int rowLine = Integer.MIN_VALUE;
+            for (PdfTextPage.Glyph glyph : orderedPage.glyphs) {
+                RectF rect = toPageRect(glyph.normalizedBounds, geometry);
+                boolean newLine = rowRect == null || glyph.lineIndex != rowLine;
+                // 同一视觉行内跨过明显列沟（表格不同列）时断开高亮块，不把列间空白涂满。
+                boolean columnGapBreak = !newLine
+                        && rect.left - rowRect.right > rowHeight * 1.25f;
+                if (newLine || columnGapBreak) {
+                    flushSelectionRow(canvas, rowRect, rowHeight);
+                    rowRect = new RectF(rect);
+                    rowHeight = rect.height();
+                    rowLine = glyph.lineIndex;
+                } else {
+                    rowRect.union(rect);
+                    rowHeight = Math.max(rowHeight, rect.height());
+                }
             }
-
-            float allowedGap = Math.max(1.5f, Math.max(merged.height(), rect.height()) * 0.65f);
-            if (glyph.lineIndex == mergedLine && rect.left <= merged.right + allowedGap) {
-                merged.union(rect);
-            } else {
-                canvas.drawRect(merged, textSelectionPaint);
-                merged.set(rect);
-                mergedLine = glyph.lineIndex;
-            }
+            flushSelectionRow(canvas, rowRect, rowHeight);
         }
-        if (merged != null) canvas.drawRect(merged, textSelectionPaint);
 
         SelectionHandleLayout handleLayout = buildSelectionHandleLayout(geometry);
         if (handleLayout != null) {
@@ -783,22 +830,40 @@ public class PdfOverlayView extends View {
         canvas.restore();
     }
 
+    /** 逐行选中遮罩：上下按字高微扩、圆角，保证完整罩住中英文字形且行间断开。 */
+    private void flushSelectionRow(Canvas canvas, RectF rowRect, float rowHeight) {
+        if (rowRect == null || rowHeight <= 0f) return;
+        float padV = rowHeight * 0.10f;
+        RectF highlight = new RectF(
+                rowRect.left - rowHeight * 0.06f,
+                rowRect.top - padV * 0.5f,
+                rowRect.right + rowHeight * 0.06f,
+                rowRect.bottom + padV
+        );
+        float radius = rowHeight * 0.24f;
+        canvas.drawRoundRect(highlight, radius, radius, textSelectionPaint);
+    }
+
     private void drawSelectionHandle(Canvas canvas, SelectionHandleInfo handle) {
         if (handle == null) return;
         float zoom = Math.max(0.01f, pdfView.getZoom());
         float radius = selectionHandleRadiusPx / zoom;
+
+        // 水滴/圆头手柄：贴住文字端点的短颈 + 实心圆，统一主题青，无白描边、无斜长杆。
         Paint stemPaint = textSelectionHandlePaint;
         float oldStroke = stemPaint.getStrokeWidth();
         Paint.Style oldStyle = stemPaint.getStyle();
         stemPaint.setStyle(Paint.Style.STROKE);
-        stemPaint.setStrokeWidth(Math.max(1f / zoom, radius * 0.35f));
-        canvas.drawLine(handle.anchorX, handle.anchorY, handle.centerX, handle.centerY, stemPaint);
+        stemPaint.setStrokeWidth(radius * 0.62f);
+        float neckTop = handle.anchorY + radius * 0.12f;
+        float neckBottom = handle.centerY - radius * 0.28f;
+        if (neckBottom > neckTop) {
+            canvas.drawLine(handle.anchorX, neckTop, handle.centerX, neckBottom, stemPaint);
+        }
         stemPaint.setStyle(oldStyle);
         stemPaint.setStrokeWidth(oldStroke);
 
         canvas.drawCircle(handle.centerX, handle.centerY, radius, textSelectionHandlePaint);
-        textSelectionHandleStrokePaint.setStrokeWidth(Math.max(1f / zoom, dp(1.5f) / zoom));
-        canvas.drawCircle(handle.centerX, handle.centerY, radius, textSelectionHandleStrokePaint);
     }
 
     /**
@@ -842,13 +907,13 @@ public class PdfOverlayView extends View {
 
         float zoom = Math.max(0.01f, pdfView.getZoom());
         float radius = selectionHandleRadiusPx / zoom;
+        // 水滴手柄竖直贴在端点下方；outward 已置 0，保留字段以兼容既有拖动偏移记录。
         float outward = selectionHandleOutwardOffsetPx / zoom;
-        float stem = radius * 1.6f;
 
         float anchorX = side == SelectionSide.START ? rect.left : rect.right;
         float anchorY = rect.bottom;
         float centerX = anchorX + (side == SelectionSide.START ? -outward : outward);
-        float centerY = anchorY + stem + radius * 0.75f;
+        float centerY = anchorY + radius * 1.05f;
 
         // 拖动期间手柄中心由手指位置驱动。选区变化只更新文字锚点和连接线，
         // 不会重新计算视觉中心并将它吸回文字边缘。

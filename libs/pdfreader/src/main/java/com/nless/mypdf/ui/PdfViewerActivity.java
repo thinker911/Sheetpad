@@ -1329,7 +1329,7 @@ public class PdfViewerActivity extends AppCompatActivity {
         bar.setElevation(dp(12));
         bar.setPadding(dp(4), 0, dp(4), 0);
 
-        selectionCopyButton = makeCapsuleButton("复制", 0xFF33A1FD);
+        selectionCopyButton = makeCapsuleButton("复制", 0xFF1FA8E4);
         selectionCopyButton.setOnClickListener(v -> {
             copySelectedPdfText();
             clearTextSelectionUi();
