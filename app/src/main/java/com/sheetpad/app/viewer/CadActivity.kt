@@ -2458,8 +2458,14 @@ private const val WEB_TEMP_DWG_DIR_NAME = "web-dwg"
 private const val ACEX_DIR_NAME = "web-acex"
 private const val ACEX_VIEWER_FILE = "viewer.html"
 private const val ACEX_MANIFEST_FILE = "drawing.acex.json"
-/** 包结构/内核算子变化时改这个值，旧包自动失效，回到 DWG 链路重新生成。v1.2.0：v1.1.5 旧包曾致真机空白，提升到 2。 */
-private const val ACEX_PACKAGE_SCHEMA = "acex-view-2"
+/**
+ * 包结构/内核算子变化时改这个值，旧包自动失效，回到 DWG 链路重新生成。
+ * v1.2.0：v1.1.5 旧包曾致真机空白，提升到 2。
+ * v1.2.11：v1.2.01～v1.2.09 累积了字体、布局视口、取景与块渲染修复，但旧 acex-view-2
+ * 极速包仍会按文件指纹命中并复用早期固化画面（表现为墙线/设备缺失的稀疏图），提升到 3
+ * 强制旧包失效，回到完整 Web 链路重新解析并在后台重建极速包。
+ */
+private const val ACEX_PACKAGE_SCHEMA = "acex-view-3"
 
 /** v1.2.06：ACEX 只读控制器硬编码缩放速度，响应文本层统一替换为与完整 Web 一致的 0.7。 */
 private const val ACEX_ZOOM_FROM = "zoomSpeed=5"
