@@ -55,8 +55,9 @@ public final class PdfSelectionGeometry {
             PdfTextPage.Glyph ge = page.glyphs.get(hi);
             float sCy = cy(gs), eCy = cy(ge);
             float sCx = centerX(gs), eCx = centerX(ge);
-            float yTop = Math.min(gs.normalizedBounds.top, ge.normalizedBounds.top) - 0.35f * h;
-            float yBottom = Math.max(gs.normalizedBounds.bottom, ge.normalizedBounds.bottom) + 0.35f * h;
+            // v1.2.19：行带留白由 0.35h 收到 0.18h，避免选中态被吸到紧贴的上一/下一行。
+            float yTop = Math.min(gs.normalizedBounds.top, ge.normalizedBounds.top) - 0.18f * h;
+            float yBottom = Math.max(gs.normalizedBounds.bottom, ge.normalizedBounds.bottom) + 0.18f * h;
 
             // 纵向行带内的全部视觉行（含其他列），用于列段切分与同列扩张。
             List<List<Integer>> bandRows = clusterRows(page, yTop, yBottom, h);
@@ -73,24 +74,18 @@ public final class PdfSelectionGeometry {
                 colL = Math.min(segLeft(startSeg, gs), segLeft(endSeg, ge));
                 colR = Math.max(segRight(startSeg, gs), segRight(endSeg, ge));
             } else {
+                // v1.2.19：不再用行带内其它行段把列边界扩张成「整行」——旧版一旦有左对齐
+                // 或重叠的行段，colR 会被推到整行最右端，单元格换行后的后半截、甚至同行其他
+                // 列都会被算进选区，复制出来的内容比手指划过的那段多。现在列边界只取两个
+                // 锚点所在的列段；首行/末行再按手指落点截断。
                 colL = Math.min(segLeft(startSeg, gs), segLeft(endSeg, ge));
                 colR = Math.max(segRight(startSeg, gs), segRight(endSeg, ge));
-
-                // 用纵向带内与锚点列重叠/左对齐的行段扩张列边界，避免首行缩进、末行较短
-                // 时把同段落中间的满行误裁。表格里相距很远的其他列不会与该列重叠。
-                for (int pass = 0; pass < 2; pass++) {
-                    for (List<Integer> row : bandRows) {
-                        Seg seg = rowUnion(page, row);
-                        if (seg == null) continue;
-                        boolean overlap = seg.r >= colL - colGap && seg.l <= colR + colGap;
-                        boolean leftAligned = Math.abs(seg.l - colL) <= 2.2f * h;
-                        if (overlap || leftAligned) {
-                            colL = Math.min(colL, seg.l);
-                            colR = Math.max(colR, seg.r);
-                        }
-                    }
-                }
             }
+
+            float rowMatch = ROW_MATCH_EM * h;
+            RectF startBounds = gs.normalizedBounds;
+            RectF endBounds = ge.normalizedBounds;
+            float edgeSlack = 0.15f * h;
 
             List<Integer> result = new ArrayList<>();
             for (int i = lo; i <= hi; i++) {
@@ -100,6 +95,14 @@ public final class PdfSelectionGeometry {
                 boolean nearColumn = b.right >= colL - colGap * 0.6f
                         && b.left <= colR + colGap;
                 if (!nearColumn) continue;
+                // 首行按起点截断、末行按终点截断：只复制手指真正划过的那一段。
+                float glyphCy = cy(page.glyphs.get(i));
+                if (Math.abs(glyphCy - sCy) <= rowMatch && b.left < startBounds.left - edgeSlack) {
+                    continue;
+                }
+                if (Math.abs(glyphCy - eCy) <= rowMatch && b.right > endBounds.right + edgeSlack) {
+                    continue;
+                }
                 result.add(i);
             }
 
