@@ -121,8 +121,13 @@ class CadActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra(EXTRA_PATH) ?: run { finish(); return }
         val name = intent.getStringExtra(EXTRA_NAME) ?: File(path).name
-        val useWebDwg = name.substringAfterLast('.', "").equals("dwg", ignoreCase = true) &&
-            ViewerPrefs.dwgEngine(this) == ViewerPrefs.ENGINE_WEB
+        val isDwg = name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)
+        // v1.2.14：极速包只存在于 Web 链路。手动把默认缓存设为“极速包”时，DWG 必须走 Web 页，
+        // 否则即使选了极速包也永远生成/命中不到（DXF 仍按格式路由走原生，不受影响）。
+        val manualAcex = ViewerPrefs.cacheMode(this) == ViewerPrefs.CACHE_MODE_MANUAL &&
+            ViewerPrefs.manualCacheKind(this) == ViewerPrefs.CACHE_KIND_ACEX
+        val useWebDwg = isDwg &&
+            (ViewerPrefs.dwgEngine(this) == ViewerPrefs.ENGINE_WEB || manualAcex)
         if (useWebDwg) {
             startActivity(WebDwgShellActivity.intent(this, File(path), name))
             finish()
@@ -145,7 +150,8 @@ class CadActivity : ComponentActivity() {
  * ACEX 预渲染极速包总开关（v1.2.0 重新启用）。
  *
  * v1.1.5 曾因真机“命中 ACEX 包后空白”整体关闭。v1.2.0 的保护措施：
- *  - 只对大 DWG（≥ [ACEX_MIN_SOURCE_BYTES]）生成/命中，小图继续走已验证的 WASM→DXF 链路；
+ *  - 生成资格由缓存模式决定（v1.2.13 起：自动按大小/二次打开/慢首帧，手动极速包不限大小）；
+ *    命中只看包是否存在，小图只要已有包也直接走极速包；
  *  - /acex 资源补全 MIME，viewer.html 注入统一皮肤；
  *  - 主文档/几何块加载失败、渲染进程死亡或运行时致命错误时删包并自动回退普通 Web 打开一次。
  */
@@ -164,7 +170,9 @@ private const val ACEX_ADOPT_SLOW_SECONDS = 8.0
  * v1.2.01：ACEX 自动导出的原生兜底延迟。前端还会再等“几何转换稳定 + 手势静默”，
  * 因此这里只需在首帧后较早把导出请求发下去，不必像旧版固定等 90s。
  */
-private const val ACEX_EXPORT_DELAY_MS = 40_000L
+private const val ACEX_EXPORT_DELAY_MS = 600L
+
+/** v1.2.14：图纸加载完成即生成极速包，不再等“空闲”或固定 40s；前端只保留极短手势静默窗口。 */
 
 class WebDwgShellActivity : ComponentActivity() {
 
@@ -920,7 +928,7 @@ class WebDwgShellActivity : ComponentActivity() {
             forceCompatDwg -> "兼容转换 · ${elapsedText}s"
             else -> "打开用时 ${elapsedText}s"
         }
-        if (cacheWriterEnabled && cacheKey != null) {
+        if (cacheKey != null) {
             // cacheKey 是可变成员，这里用非空取值固定成本次调度的局部键。
             val key = cacheKey ?: return
             val sourceBytes = sourceFile?.length() ?: 0L
@@ -956,24 +964,27 @@ class WebDwgShellActivity : ComponentActivity() {
                 appendLog("acex export backed off ($adoptReason), retry after ${mins}min")
             } else if (acexAllowed) {
                 val acexKey = key
+                // v1.2.14：加载完成即打包，不再按大小/空闲延迟。是否真的可以打包由前端判断：
+                // 几何转换稳定（entity 计数连续稳定）后才动手，避免导出半成品极速包。
+                val delay = ACEX_EXPORT_DELAY_MS
                 mainHandler.postDelayed({
-                    appendLog("acex export scheduled ($adoptReason)")
+                    appendLog("acex export scheduled ($adoptReason, delay=${delay}ms)")
                     evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(acexKey)})")
-                }, ACEX_EXPORT_DELAY_MS)
+                }, delay)
             }
 
             // DXF 延迟导出只留给“小文件且本次不固化极速包”的情况，避免 dxfOut 与 ACEX 打包
-            // 在用户停手时并发抢占主线程/内存。
+            // 在用户停手时并发抢占主线程/内存。命中 Web 缓存时本来就没有源 DWG 可写，跳过。
             when {
                 acexAllowed ->
                     appendLog("skip delayed dxfOut: acex adoption scheduled ($adoptReason)")
-                sourceBytes <= DXF_DELAYED_EXPORT_MAX_SOURCE_BYTES ->
+                cacheWriterEnabled && sourceBytes <= DXF_DELAYED_EXPORT_MAX_SOURCE_BYTES ->
                     mainHandler.postDelayed({
                         appendLog("dxf cache export scheduled")
                         evalString("window.Sheetpad?.exportDxfCache?.(${JSONObject.quote(key)})")
                     }, 60000)
                 else ->
-                    appendLog("skip delayed dxfOut for large source (${sourceBytes / 1024 / 1024}MB)")
+                    appendLog("skip delayed dxfOut (cacheHit=$cacheHit, source=${sourceBytes / 1024 / 1024}MB)")
             }
         }
     }
@@ -3273,7 +3284,10 @@ private fun createDwgCanvasWebView(
 
         @JavascriptInterface
         fun acexBegin(key: String?, fileCount: Int) {
-            if (acexMode || !cacheWriterEnabled || key != cacheKey) return
+            // v1.2.14：极速包写盘只看“本次查看是否还有源文件上下文”，不再要求 DWG→DXF 写盘能力。
+            // 小图纸打开时会立刻落一份原始 DXF 缓存，命中后 cacheWriterEnabled=false；
+            // 旧判断会让已经缓存的图纸永远不再生成极速包（手动极速包模式尤其明显）。
+            if (acexMode || cacheKey == null || key != cacheKey) return
             acexWriter?.abort("restart")
             acexWriter = WebAcexWriter(context, key).also { it.begin(fileCount) }
         }
