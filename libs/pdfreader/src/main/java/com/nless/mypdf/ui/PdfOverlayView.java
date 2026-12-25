@@ -936,8 +936,9 @@ public class PdfOverlayView extends View {
     }
 
     /**
-     * 标准水滴手柄：尖端贴所选行首/行尾，圆腹在下方，整体为同一填充 Path，
-     * 不再画 anchor→圆心 的细连接线（快速拖动时旧线会被拉成斜长杆）。
+     * 标准水滴手柄：尖端贴所选行首/行尾，圆腹在下方，整体为同一个填充 Path。
+     * v1.2.18：改成「两条切线 + 圆腹外弧」的解析画法，尾长固定 1.9r，
+     * 圆腹不再被手指拉开成斜椭圆（旧版颈部用两段贝塞尔近似，圆心跟手指时左右不对称）。
      */
     private void drawSelectionHandle(Canvas canvas, SelectionHandleInfo handle) {
         if (handle == null) return;
@@ -948,28 +949,55 @@ public class PdfOverlayView extends View {
         float tipY = handle.anchorY;
         float cx = handle.centerX;
         float cy = handle.centerY;
-        float d = Math.max(r * 0.35f, cy - tipY);
+
+        RectF oval = new RectF(cx - r, cy - r, cx + r, cy + r);
+        float vx = cx - tipX;
+        float vy = cy - tipY;
+        float distance = (float) Math.hypot(vx, vy);
+        if (distance <= r * 1.02f) {
+            // 退化情形（尖端几乎落在圆心上）：直接画圆腹，避免切线算不出来。
+            canvas.drawOval(oval, textSelectionHandlePaint);
+            return;
+        }
+
+        // 尖端 P 到圆的切线长度，以及两个切点在圆上的位置。
+        float tangentLen = (float) Math.sqrt(Math.max(0f, distance * distance - r * r));
+        float nx = -vy;
+        float ny = vx;
+        float scaleK = (tangentLen * tangentLen) / (distance * distance);
+        float scaleN = (tangentLen * r) / (distance * distance);
+        float tx1 = tipX + scaleK * vx - scaleN * nx;
+        float ty1 = tipY + scaleK * vy - scaleN * ny;
+        float tx2 = tipX + scaleK * vx + scaleN * nx;
+        float ty2 = tipY + scaleK * vy + scaleN * ny;
+
+        float angle1 = (float) Math.toDegrees(Math.atan2(ty1 - cy, tx1 - cx));
+        float angle2 = (float) Math.toDegrees(Math.atan2(ty2 - cy, tx2 - cx));
+        float angleTip = (float) Math.toDegrees(Math.atan2(tipY - cy, tipX - cx));
+
+        // 两条候选弧里挑“中点背对尖端”的那条，保证圆腹走的是外侧大弧。
+        float sweepShort = normalizeDegrees(angle2 - angle1);
+        float sweepLong = sweepShort > 0f ? sweepShort - 360f : sweepShort + 360f;
+        float midShort = angle1 + sweepShort / 2f;
+        float midLong = angle1 + sweepLong / 2f;
+        float sweep = Math.cos(Math.toRadians(midShort - angleTip))
+                < Math.cos(Math.toRadians(midLong - angleTip)) ? sweepShort : sweepLong;
 
         selectionHandlePath.reset();
         selectionHandlePath.moveTo(tipX, tipY);
-        // 左侧贝塞尔颈：从尖端平滑扩到圆腹左缘。
-        selectionHandlePath.cubicTo(
-                tipX, tipY + d * 0.42f,
-                cx - r * 1.02f, cy - r * 0.55f,
-                cx - r, cy);
-        // 圆腹（从最左点经下半圆到最右点）。
-        // Android 角度按屏幕坐标顺时针计：180°→0° 逆时针走会经过 90°（正下方），
-        // 取负 sweep 才能画出圆腹的下半圈；用 +180 会绕到 270°（上方），
-        // 结果水滴只剩脖颈、下半圈缺失，看起来“手柄没显示全”。
-        RectF oval = new RectF(cx - r, cy - r, cx + r, cy + r);
-        selectionHandlePath.arcTo(oval, 180f, -180f, false);
-        // 右侧贝塞尔颈收回尖端。
-        selectionHandlePath.cubicTo(
-                cx + r * 1.02f, cy - r * 0.55f,
-                tipX, tipY + d * 0.42f,
-                tipX, tipY);
+        selectionHandlePath.lineTo(tx1, ty1);
+        selectionHandlePath.arcTo(oval, angle1, sweep, false);
+        selectionHandlePath.lineTo(tipX, tipY);
         selectionHandlePath.close();
         canvas.drawPath(selectionHandlePath, textSelectionHandlePaint);
+    }
+
+    /** 把角度差折算到 (-180°, 180°]，供弧线扫掠方向判断使用。 */
+    private static float normalizeDegrees(float delta) {
+        float value = delta % 360f;
+        if (value > 180f) value -= 360f;
+        if (value <= -180f) value += 360f;
+        return value;
     }
 
     /**
@@ -1123,12 +1151,62 @@ public class PdfOverlayView extends View {
         float bgRadius = dp(5f);
 
         Set<Integer> selectedSet = selectedIndexSet();
-        float x = bubbleLeft + padH;
-        x = drawMagnifierGlyphs(canvas, left, x, baseline, textTop, textBottom, bgPadV, bgRadius,
-                spaceW, selectedSet);
-        float caretXText = x;
-        drawMagnifierGlyphs(canvas, right, x, baseline, textTop, textBottom, bgPadV, bgRadius,
-                spaceW, selectedSet);
+
+        // v1.2.18：先把左右两侧字形的 x 位置排一遍，再把「连续已选」的字合并成一整条底色，
+        // 不再每字画一小块（旧版字与字缝里露出白道，看起来一块一块的）。
+        List<Integer> order = new ArrayList<>(left.size() + right.size());
+        order.addAll(left);
+        order.addAll(right);
+        int glyphCount = order.size();
+        float[] xs = new float[glyphCount];
+        float[] widths = new float[glyphCount];
+        float cursor = bubbleLeft + padH;
+        float caretXText = cursor;
+        boolean caretTaken = false;
+        for (int i = 0; i < glyphCount; i++) {
+            PdfTextPage.Glyph glyph = selectedTextPage.glyphs.get(order.get(i));
+            if (glyph.separatorBefore != null && !glyph.separatorBefore.isEmpty()) cursor += spaceW;
+            xs[i] = cursor;
+            widths[i] = magnifierSelectedTextPaint.measureText(glyph.text);
+            cursor += widths[i];
+            if (!caretTaken && i >= left.size() - 1) {
+                caretXText = cursor;
+                caretTaken = true;
+            }
+        }
+        if (!caretTaken) caretXText = bubbleLeft + padH;
+
+        // 底色：按连续已选段合并，整段只画一个圆角矩形。
+        float runStart = 0f;
+        boolean runOpen = false;
+        for (int i = 0; i < glyphCount; i++) {
+            boolean selected = selectedSet.contains(order.get(i));
+            if (selected) {
+                if (!runOpen) {
+                    runStart = xs[i];
+                    runOpen = true;
+                }
+                if (i == glyphCount - 1) {
+                    drawMagnifierSelectionRun(canvas, runStart, xs[i] + widths[i],
+                            textTop, textBottom, bgPadV, bgRadius);
+                    runOpen = false;
+                }
+            } else if (runOpen) {
+                int last = i - 1;
+                drawMagnifierSelectionRun(canvas, runStart, xs[last] + widths[last],
+                        textTop, textBottom, bgPadV, bgRadius);
+                runOpen = false;
+            }
+        }
+
+        // 文字：已选深青、未选灰。
+        for (int i = 0; i < glyphCount; i++) {
+            PdfTextPage.Glyph glyph = selectedTextPage.glyphs.get(order.get(i));
+            Paint textPaint = selectedSet.contains(order.get(i))
+                    ? magnifierSelectedTextPaint
+                    : magnifierUnselectedTextPaint;
+            canvas.drawText(glyph.text, xs[i], baseline, textPaint);
+        }
 
         // 中间插入柄 + 顶部小圆点。
         float caretTop = textTop - dp(1f);
@@ -1137,25 +1215,14 @@ public class PdfOverlayView extends View {
         canvas.drawCircle(caretXText, caretTop, dp(2.1f), magnifierCaretPaint);
     }
 
-    private float drawMagnifierGlyphs(Canvas canvas, List<Integer> indices, float x, float baseline,
-                                      float textTop, float textBottom, float bgPadV, float bgRadius,
-                                      float spaceW, Set<Integer> selectedSet) {
-        for (int idx : indices) {
-            PdfTextPage.Glyph g = selectedTextPage.glyphs.get(idx);
-            if (g.separatorBefore != null && !g.separatorBefore.isEmpty()) x += spaceW;
-            float w = magnifierSelectedTextPaint.measureText(g.text);
-            boolean selected = selectedSet.contains(idx);
-            if (selected) {
-                RectF bg = new RectF(x - dp(2f), textTop - bgPadV,
-                        x + w + dp(2f), textBottom + bgPadV);
-                canvas.drawRoundRect(bg, bgRadius, bgRadius, magnifierSelectedBgPaint);
-                canvas.drawText(g.text, x, baseline, magnifierSelectedTextPaint);
-            } else {
-                canvas.drawText(g.text, x, baseline, magnifierUnselectedTextPaint);
-            }
-            x += w;
-        }
-        return x;
+    /** 放大镜里一段连续已选文字的底色：整段一个圆角矩形，两侧各外扩 2dp。 */
+    private void drawMagnifierSelectionRun(Canvas canvas, float startX, float endX,
+                                           float textTop, float textBottom,
+                                           float bgPadV, float bgRadius) {
+        if (endX <= startX) return;
+        RectF bg = new RectF(startX - dp(2f), textTop - bgPadV,
+                endX + dp(2f), textBottom + bgPadV);
+        canvas.drawRoundRect(bg, bgRadius, bgRadius, magnifierSelectedBgPaint);
     }
 
     private Set<Integer> selectedIndexSet() {
@@ -1213,18 +1280,9 @@ public class PdfOverlayView extends View {
         float anchorX = side == SelectionSide.START ? rect.left : rect.right;
         float anchorY = rect.bottom;
         float centerX = anchorX + (side == SelectionSide.START ? -outward : outward);
-        float centerY = anchorY + radius * 1.05f;
-
-        // 拖动期间手柄中心由手指位置驱动。选区变化只更新文字锚点和连接线，
-        // 不会重新计算视觉中心并将它吸回文字边缘。
-        if (handle == activeSelectionHandle
-                && !Float.isNaN(activeSelectionHandleCenterViewX)
-                && !Float.isNaN(activeSelectionHandleCenterViewY)) {
-            centerX = (activeSelectionHandleCenterViewX - pdfView.getCurrentXOffset()) / zoom
-                    - geometry.left;
-            centerY = (activeSelectionHandleCenterViewY - pdfView.getCurrentYOffset()) / zoom
-                    - geometry.top;
-        }
+        // v1.2.18：圆腹固定挂在尖端正下方 1.9r。旧版拖动时圆心跟手指走、尖端仍贴文字，
+        // 两者距离被拉开，水滴就被拉成歪斜的椭圆；现在整只水滴随文字锚点刚性移动。
+        float centerY = anchorY + radius * 1.9f;
 
         return new SelectionHandleInfo(handle, side, anchorX, anchorY, centerX, centerY);
     }
