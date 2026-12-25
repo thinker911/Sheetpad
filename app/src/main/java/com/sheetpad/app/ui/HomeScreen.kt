@@ -959,55 +959,78 @@ private fun SettingsSheet(
                         .combinedClickable(onClick = {})
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 14.dp)
                 ) {
-                    Text(
-                        "设置",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Palette.text,
-                        modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
-                    )
-                    Spacer(Modifier.height(8.dp))
-
-                    Row(
+                    // v1.2.16：上半（标题 + 缓存设置 + 查看设置）照旧可滚动，
+                    // 「关于」整块从滚动区取出，钉在面板底部，字号与行距各缩一档。
+                    Column(
                         Modifier
+                            .weight(1f)
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .combinedClickable(onClick = { showCache = true })
-                            .padding(start = 12.dp, end = 10.dp, top = 13.dp, bottom = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 14.dp)
                     ) {
-                        Text("缓存设置", fontSize = 15.sp, color = Palette.text)
-                        ChevronRight(color = Palette.sub)
+                        Text(
+                            "设置",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Palette.text,
+                            modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .combinedClickable(onClick = { showCache = true })
+                                .padding(start = 12.dp, end = 10.dp, top = 13.dp, bottom = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("缓存设置", fontSize = 15.sp, color = Palette.text)
+                            ChevronRight(color = Palette.sub)
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .combinedClickable(onClick = { showViewer = true })
+                                .padding(start = 12.dp, end = 10.dp, top = 13.dp, bottom = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("查看设置", fontSize = 15.sp, color = Palette.text)
+                            ChevronRight(color = Palette.sub)
+                        }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-                    Row(
+                    // —— 底部「关于」块：不再跟随内容流，始终贴在面板底边 ——
+                    Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .combinedClickable(onClick = { showViewer = true })
-                            .padding(start = 12.dp, end = 10.dp, top = 13.dp, bottom = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(start = 8.dp, end = 8.dp, bottom = 12.dp)
                     ) {
-                        Text("查看设置", fontSize = 15.sp, color = Palette.text)
-                        ChevronRight(color = Palette.sub)
+                        Text(
+                            "关于",
+                            fontSize = 10.5.sp,
+                            color = Palette.sub,
+                            modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp)
+                        )
+                        SheetRow(
+                            "关于阅图",
+                            "版本 ${BuildConfig.VERSION_NAME}",
+                            onAbout,
+                            compact = true
+                        )
+                        SheetRow(
+                            "开源许可",
+                            "GPL-3.0 / LibreDWG / androidx",
+                            onLicenses,
+                            compact = true
+                        )
                     }
-
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "关于",
-                        fontSize = 11.5.sp,
-                        color = Palette.sub,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
-                    SheetRow("关于阅图", "版本 ${BuildConfig.VERSION_NAME}", onAbout)
-                    SheetRow("开源许可", "GPL-3.0 / LibreDWG / androidx", onLicenses)
-                    Spacer(Modifier.height(4.dp))
                 }
             }
         }

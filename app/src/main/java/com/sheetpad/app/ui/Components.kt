@@ -391,28 +391,32 @@ fun MessagePill(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** 设置项 / 弹窗里的一行 */
+/** 设置项 / 弹窗里的一行。compact=true 用在设置面板底部「关于」，字号与行距各缩一档。 */
 @Composable
 fun SheetRow(
     title: String,
     subtitle: String? = null,
     onClick: (() -> Unit)? = null,
-    value: String? = null
+    value: String? = null,
+    compact: Boolean = false
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(if (compact) 10.dp else 12.dp))
             .then(if (onClick != null) Modifier.combinedClickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 14.dp),
+            .padding(
+                horizontal = if (compact) 12.dp else 14.dp,
+                vertical = if (compact) 8.dp else 14.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column {
-            Text(title, fontSize = 15.sp, color = Palette.text)
+            Text(title, fontSize = if (compact) 12.5.sp else 15.sp, color = Palette.text)
             if (subtitle != null) {
-                Spacer(Modifier.height(3.dp))
-                Text(subtitle, fontSize = 12.sp, color = Palette.sub)
+                Spacer(Modifier.height(if (compact) 2.dp else 3.dp))
+                Text(subtitle, fontSize = if (compact) 10.5.sp else 12.sp, color = Palette.sub)
             }
         }
         if (value != null) {

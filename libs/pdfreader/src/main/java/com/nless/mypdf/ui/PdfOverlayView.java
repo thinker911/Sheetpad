@@ -871,23 +871,30 @@ public class PdfOverlayView extends View {
             RectF rowRect = null;
             float rowHeight = 0f;
             int rowLine = Integer.MIN_VALUE;
+            // v1.2.16：报价 PDF 的文本层里散落着纯空格字形（有坐标、无可见像素），
+            // 它们被分到独立列段时会画成一块悬空的圆角蓝块。整段都没有可见字符的
+            // 分段直接不画；含字符的分段几何保持原样。
+            boolean rowHasInk = false;
             for (PdfTextPage.Glyph glyph : orderedPage.glyphs) {
                 RectF rect = toPageRect(glyph.normalizedBounds, geometry);
+                boolean glyphHasInk = hasVisibleInk(glyph);
                 boolean newLine = rowRect == null || glyph.lineIndex != rowLine;
                 // 同一视觉行内跨过明显列沟（表格不同列）时断开高亮块，不把列间空白涂满。
                 boolean columnGapBreak = !newLine
                         && rect.left - rowRect.right > rowHeight * 1.25f;
                 if (newLine || columnGapBreak) {
-                    flushSelectionRow(canvas, rowRect, rowHeight);
+                    flushSelectionRow(canvas, rowRect, rowHeight, rowHasInk);
                     rowRect = new RectF(rect);
                     rowHeight = rect.height();
                     rowLine = glyph.lineIndex;
+                    rowHasInk = glyphHasInk;
                 } else {
                     rowRect.union(rect);
                     rowHeight = Math.max(rowHeight, rect.height());
+                    rowHasInk |= glyphHasInk;
                 }
             }
-            flushSelectionRow(canvas, rowRect, rowHeight);
+            flushSelectionRow(canvas, rowRect, rowHeight, rowHasInk);
         }
 
         SelectionHandleLayout handleLayout = buildSelectionHandleLayout(geometry);
@@ -903,8 +910,8 @@ public class PdfOverlayView extends View {
      * 旧版仅上扩 0.05h 导致高亮只盖住下半截。这里按行高向上补约 0.85h、向下 0.22h，
      * 只影响绘制矩形，不改选词命中、手柄锚点与复制所用 bounds。
      */
-    private void flushSelectionRow(Canvas canvas, RectF rowRect, float rowHeight) {
-        if (rowRect == null || rowHeight <= 0f) return;
+    private void flushSelectionRow(Canvas canvas, RectF rowRect, float rowHeight, boolean rowHasInk) {
+        if (rowRect == null || rowHeight <= 0f || !rowHasInk) return;
         float highlightLeft = rowRect.left - rowHeight * 0.06f;
         float highlightRight = rowRect.right + rowHeight * 0.06f;
         float highlightTop = rowRect.top - rowHeight * 0.85f;
@@ -913,6 +920,19 @@ public class PdfOverlayView extends View {
         canvas.drawRoundRect(
                 highlightLeft, highlightTop, highlightRight, highlightBottom,
                 radius, radius, textSelectionPaint);
+    }
+
+    /** 字形里是否有可见字符：纯空白/零宽字形不参与绘制（仍参与行内几何合并）。 */
+    private static boolean hasVisibleInk(PdfTextPage.Glyph glyph) {
+        if (glyph == null) return false;
+        String text = glyph.text;
+        if (text == null || text.isEmpty()) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u00A0' || c == '\u3000') continue;
+            return true;
+        }
+        return false;
     }
 
     /**
