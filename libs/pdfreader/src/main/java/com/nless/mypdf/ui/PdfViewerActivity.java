@@ -3,6 +3,7 @@ package com.nless.mypdf.ui;
 
 import com.nless.mypdf.R;
 import com.nless.mypdf.core.PdfSecurityContext;
+import com.nless.mypdf.core.PdfOcrSelectionRepository;
 import com.nless.mypdf.core.PdfTextPage;
 import com.nless.mypdf.core.PdfTextSelectionRepository;
 import com.nless.mypdf.core.SearchPreferences;
@@ -293,6 +294,15 @@ public class PdfViewerActivity extends AppCompatActivity {
     private PdfTextSelectionRepository textSelectionRepository;
     private ActionMode textSelectionActionMode;
     private int textSelectionRequestId = 0;
+    // 扫描页 / 无文本层页长按后的按需 OCR 选词仓库，与文本层仓库同生命周期。
+    private PdfOcrSelectionRepository ocrSelectionRepository;
+    // 选词后的深色「复制 / 全选」胶囊，自绘并跟随选区定位，不使用系统浮动 ActionMode。
+    private LinearLayout selectionCapsule;
+    private TextView selectionCopyButton;
+    private TextView selectionSelectAllButton;
+    private TextView ocrLoadingView;
+    // 文本层字形少于该值且未直接命中长按点时，视为扫描/稀疏文本页，转 OCR 兜底。
+    private static final int OCR_FALLBACK_MAX_GLYPHS = 12;
 
     private static final int TEXT_ACTION_COPY = 201;
     private static final int TEXT_ACTION_SELECT_ALL = 202;
@@ -457,9 +467,19 @@ public class PdfViewerActivity extends AppCompatActivity {
         if (pdfOverlay != null) {
             pdfOverlay.setPdfView(pdfView);
             pdfOverlay.setOnTextSelectionChangedListener((active, selectedText) -> {
-                if (active && textSelectionActionMode != null) {
-                    textSelectionActionMode.invalidateContentRect();
+                if (active) {
+                    showSelectionCapsule();
+                } else {
+                    hideSelectionCapsule();
                 }
+            });
+            // 缩放、滚动、拖柄移动时选区矩形持续变化，借助绘制前回调让胶囊贴合选区。
+            pdfOverlay.getViewTreeObserver().addOnPreDrawListener(() -> {
+                if (selectionCapsule != null
+                        && selectionCapsule.getVisibility() == View.VISIBLE) {
+                    updateSelectionCapsulePosition();
+                }
+                return true;
             });
         }
 
@@ -1184,26 +1204,26 @@ public class PdfViewerActivity extends AppCompatActivity {
         if (textSelectionRepository == null) return;
 
         final int requestId = ++textSelectionRequestId;
-        Toast.makeText(this, "正在读取当前页文本层…", Toast.LENGTH_SHORT).show();
         textSelectionRepository.requestPage(hit.pageIndex, new PdfTextSelectionRepository.Callback() {
             @Override
             public void onLoaded(PdfTextPage page) {
                 runOnUiThread(() -> {
                     if (requestId != textSelectionRequestId || isFinishing() || isDestroyed()) return;
-                    if (page == null || page.isEmpty()) {
-                        Toast.makeText(PdfViewerActivity.this,
-                                "当前页面没有可选择的文本层",
-                                Toast.LENGTH_SHORT).show();
+                    if (pdfOverlay == null) return;
+
+                    boolean selected = page != null && !page.isEmpty()
+                            && pdfOverlay.beginTextSelection(page, hit.pageX, hit.pageY);
+                    if (selected) {
+                        showSelectionCapsule();
                         return;
                     }
-                    boolean selected = pdfOverlay.beginTextSelection(page, hit.pageX, hit.pageY);
-                    if (!selected) {
-                        Toast.makeText(PdfViewerActivity.this,
-                                "请长按文字本身以开始选择",
-                                Toast.LENGTH_SHORT).show();
-                        return;
+
+                    // 完全没有文本层，或只剩零星字形（扫描件水印/残字）且没命中长按点时，
+                    // 转 OCR 识别当前页。文本充足却按在空白处则保持静默，避免无谓识别。
+                    int glyphCount = page == null ? 0 : page.glyphs.size();
+                    if (glyphCount <= OCR_FALLBACK_MAX_GLYPHS) {
+                        startOcrSelection(hit, requestId);
                     }
-                    showTextSelectionActionMode();
                 });
             }
 
@@ -1211,12 +1231,204 @@ public class PdfViewerActivity extends AppCompatActivity {
             public void onError(Throwable error) {
                 runOnUiThread(() -> {
                     if (requestId != textSelectionRequestId || isFinishing() || isDestroyed()) return;
-                    Toast.makeText(PdfViewerActivity.this,
-                            "文本层读取失败：" + safeMessage(error),
-                            Toast.LENGTH_LONG).show();
+                    // PdfBox 解析失败时 PDFium 往往仍能渲染，交给 OCR 链路兜底，不弹解析错误。
+                    startOcrSelection(hit, requestId);
                 });
             }
         });
+    }
+
+    /**
+     * 扫描页 / 无文本层页的 OCR 选词兜底。识别期间显示轻量胶囊，识别不到文字时静默，
+     * 不再用 Toast 打扰用户。
+     */
+    private void startOcrSelection(PdfOverlayView.PageHit hit, int requestId) {
+        if (hit == null || pdfOverlay == null || pdfContentFrame == null
+                || isFinishing() || isDestroyed()) {
+            return;
+        }
+
+        final Uri ocrUri = workingPdfUri != null ? workingPdfUri : pdfUri;
+        if (ocrUri == null) return;
+
+        showOcrLoading();
+        if (ocrSelectionRepository == null) {
+            ocrSelectionRepository = new PdfOcrSelectionRepository(getApplicationContext(), ocrUri);
+        }
+
+        ocrSelectionRepository.requestPage(hit.pageIndex, new PdfOcrSelectionRepository.Callback() {
+            @Override
+            public void onLoaded(PdfTextPage page) {
+                runOnUiThread(() -> {
+                    hideOcrLoading();
+                    if (requestId != textSelectionRequestId || isFinishing() || isDestroyed()) return;
+                    if (page == null || page.isEmpty() || pdfOverlay == null) return;
+                    if (pdfOverlay.beginTextSelection(page, hit.pageX, hit.pageY)) {
+                        showSelectionCapsule();
+                    }
+                });
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                runOnUiThread(() -> {
+                    hideOcrLoading();
+                    // 模型初始化或渲染失败时不弹错误：长按空白/纯图片页本就可能无词可选。
+                });
+            }
+        });
+    }
+
+    private void showOcrLoading() {
+        if (pdfContentFrame == null) return;
+        if (ocrLoadingView == null) {
+            TextView loading = new TextView(this);
+            loading.setText("正在识别页面文字…");
+            loading.setTextColor(0xFFD7E0E8);
+            loading.setTextSize(13f);
+            loading.setPadding(dp(16), dp(10), dp(16), dp(10));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xF20B1013);
+            bg.setCornerRadius(dp(12));
+            bg.setStroke(dp(1), 0x29FFFFFF);
+            loading.setBackground(bg);
+            loading.setElevation(dp(10));
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.CENTER);
+            loading.setLayoutParams(lp);
+            loading.setVisibility(View.GONE);
+            pdfContentFrame.addView(loading);
+            ocrLoadingView = loading;
+        }
+        ocrLoadingView.setVisibility(View.VISIBLE);
+    }
+
+    private void hideOcrLoading() {
+        if (ocrLoadingView != null) {
+            ocrLoadingView.setVisibility(View.GONE);
+        }
+    }
+
+    /**
+     * 构建并显示深色「复制 / 全选」胶囊。胶囊是 pdf_content_frame 的子 View，
+     * 坐标与 {@link PdfOverlayView#getTextSelectionBoundsInView(Rect)} 同属一个坐标系。
+     */
+    private void ensureSelectionCapsule() {
+        if (selectionCapsule != null || pdfContentFrame == null) return;
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF20B1013);
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), 0x29FFFFFF);
+        bar.setBackground(bg);
+        bar.setElevation(dp(12));
+        bar.setPadding(dp(4), 0, dp(4), 0);
+
+        selectionCopyButton = makeCapsuleButton("复制", 0xFF33A1FD);
+        selectionCopyButton.setOnClickListener(v -> {
+            copySelectedPdfText();
+            clearTextSelectionUi();
+        });
+
+        View divider = new View(this);
+        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
+                dp(1), dp(20));
+        dividerLp.setMargins(dp(2), 0, dp(2), 0);
+        divider.setLayoutParams(dividerLp);
+        divider.setBackgroundColor(0x22FFFFFF);
+
+        selectionSelectAllButton = makeCapsuleButton("全选", 0xFFD7E0E8);
+        selectionSelectAllButton.setOnClickListener(v -> {
+            if (pdfOverlay != null) {
+                pdfOverlay.selectAllTextOnPage();
+                updateSelectionCapsulePosition();
+            }
+        });
+
+        bar.addView(selectionCopyButton);
+        bar.addView(divider);
+        bar.addView(selectionSelectAllButton);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        bar.setLayoutParams(lp);
+        bar.setVisibility(View.GONE);
+        pdfContentFrame.addView(bar);
+        selectionCapsule = bar;
+    }
+
+    private TextView makeCapsuleButton(String text, int textColor) {
+        TextView button = new TextView(this);
+        button.setText(text);
+        button.setTextColor(textColor);
+        button.setTextSize(14f);
+        button.setGravity(android.view.Gravity.CENTER);
+        button.setPadding(dp(18), dp(10), dp(18), dp(10));
+        button.setClickable(true);
+        return button;
+    }
+
+    private void showSelectionCapsule() {
+        if (pdfOverlay == null || !pdfOverlay.hasTextSelection()) return;
+        ensureSelectionCapsule();
+        if (selectionCapsule == null) return;
+        selectionCapsule.setVisibility(View.VISIBLE);
+        updateSelectionCapsulePosition();
+    }
+
+    private void hideSelectionCapsule() {
+        if (selectionCapsule != null) {
+            selectionCapsule.setVisibility(View.GONE);
+        }
+    }
+
+    private void updateSelectionCapsulePosition() {
+        if (selectionCapsule == null
+                || selectionCapsule.getVisibility() != View.VISIBLE
+                || pdfOverlay == null
+                || pdfContentFrame == null) {
+            return;
+        }
+        if (!pdfOverlay.hasTextSelection()) {
+            selectionCapsule.setVisibility(View.GONE);
+            return;
+        }
+
+        Rect selectionRect = new Rect();
+        if (!pdfOverlay.getTextSelectionBoundsInView(selectionRect)) return;
+
+        final int frameWidth = pdfContentFrame.getWidth();
+        final int frameHeight = pdfContentFrame.getHeight();
+        if (frameWidth <= 0 || frameHeight <= 0) return;
+
+        selectionCapsule.measure(
+                View.MeasureSpec.makeMeasureSpec(frameWidth, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(frameHeight, View.MeasureSpec.AT_MOST));
+        final int capsuleWidth = selectionCapsule.getMeasuredWidth();
+        final int capsuleHeight = selectionCapsule.getMeasuredHeight();
+        if (capsuleWidth <= 0 || capsuleHeight <= 0) return;
+
+        final int edge = dp(8);
+        final int topInset = dp(72);
+        float x = selectionRect.exactCenterX() - capsuleWidth / 2f;
+        x = Math.max(edge, Math.min(x, frameWidth - capsuleWidth - edge));
+
+        float y = selectionRect.top - capsuleHeight - dp(8);
+        if (y < topInset) {
+            y = selectionRect.bottom + dp(8);
+        }
+        if (y + capsuleHeight > frameHeight - edge) {
+            y = Math.max(topInset, frameHeight - capsuleHeight - edge);
+        }
+
+        selectionCapsule.setX(x);
+        selectionCapsule.setY(y);
     }
 
     private void ensureSecurityInfo(Runnable action) {
@@ -1275,6 +1487,10 @@ public class PdfViewerActivity extends AppCompatActivity {
         if (textSelectionRepository != null) {
             textSelectionRepository.close();
             textSelectionRepository = null;
+        }
+        if (ocrSelectionRepository != null) {
+            ocrSelectionRepository.close();
+            ocrSelectionRepository = null;
         }
         if (pdfUri != null) {
             textSelectionRepository = new PdfTextSelectionRepository(this, pdfUri, pdfPath, pdfPassword);
@@ -1378,6 +1594,8 @@ public class PdfViewerActivity extends AppCompatActivity {
 
     private void clearTextSelectionUi() {
         textSelectionRequestId++;
+        hideOcrLoading();
+        hideSelectionCapsule();
         if (textSelectionActionMode != null) {
             textSelectionActionMode.finish();
         } else if (pdfOverlay != null && pdfOverlay.hasTextSelection()) {
@@ -1780,10 +1998,9 @@ public class PdfViewerActivity extends AppCompatActivity {
                         && !longComicMode
                         && ReadingPreferences.isPageTurnAnimationEnabled(this))
                 .onTap(this::handleReaderTap)
-                // v1.0.17：禁用长按。以前长按会去建文本层，扫描版图纸必然没有文本层，
-                // 于是每次长按都弹一句「当前页面没有可选择的文本层」，纯噪音。
-                // 回调照旧挂上但直接吞掉，翻页器仍然认为手上有长按处理者，不会自己接走手势。
-                .onLongPress(event -> { })
+                // v1.2.10：接回长按选词。文字层直接按 glyph 选择；扫描/无文本层页静默转
+                // OCR 识别当前页，识别不到字也不弹 Toast，避免 v1.0.17 之前的噪音问题。
+                .onLongPress(this::handlePdfLongPress)
                 .onError(error -> {
                     if (PdfSecurityContext.isPasswordError(error)) {
                         if (pdfPassword != null
@@ -3384,6 +3601,10 @@ public class PdfViewerActivity extends AppCompatActivity {
         if (textSelectionRepository != null) {
             textSelectionRepository.close();
             textSelectionRepository = null;
+        }
+        if (ocrSelectionRepository != null) {
+            ocrSelectionRepository.close();
+            ocrSelectionRepository = null;
         }
         if (pdfSearchManager != null) {
             pdfSearchManager.close();
