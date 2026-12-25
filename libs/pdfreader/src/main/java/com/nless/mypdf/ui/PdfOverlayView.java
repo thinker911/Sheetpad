@@ -21,7 +21,9 @@ import com.shockwave.pdfium.util.SizeF;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Stack;
 
 /**
@@ -95,6 +97,21 @@ public class PdfOverlayView extends View {
     private final float selectionHandleRadiusPx;
     private final float selectionHandleTouchRadiusPx;
     private final float selectionHandleOutwardOffsetPx;
+    // v1.2.13：只有真正在拖动手柄（MOVE）时才显示上方文字放大镜，单击/松手即隐藏。
+    private boolean selectionHandleDragging = false;
+
+    // 拖动放大镜（文字条）的画笔，尺寸按 view dp/sp 固定，不随图纸缩放变化。
+    private final Paint magnifierBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint magnifierBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint magnifierSelectedBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint magnifierSelectedTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint magnifierUnselectedTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint magnifierCaretPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path magnifierBubblePath = new Path();
+    private final Path selectionHandlePath = new Path();
+
+    // 放大镜逐字着色用的选中下标集合，随几何选区缓存一起失效。
+    private Set<Integer> cachedGeomIndexSet;
 
     // 几何列选择结果缓存：拖柄移动时 onDraw/复制/胶囊定位会反复取同一选区，
     // 避免每帧对整段字形重做行聚类与中位数计算。
@@ -154,6 +171,25 @@ public class PdfOverlayView extends View {
         selectionHandleTouchRadiusPx = dp(28f);
         // 水滴手柄贴在端点正下方，不再向左右外侧斜拉（旧版斜长杆 + 白圈大圆）。
         selectionHandleOutwardOffsetPx = dp(0f);
+
+        // v1.2.13 拖动放大镜：95% 白底 + 天青 52% 描边，已选深青字/淡青底，未选灰字。
+        magnifierBgPaint.setColor(0xF2FFFFFF);
+        magnifierBgPaint.setStyle(Paint.Style.FILL);
+        magnifierBorderPaint.setColor(0x851FA8E4);
+        magnifierBorderPaint.setStyle(Paint.Style.STROKE);
+        magnifierBorderPaint.setStrokeWidth(dp(1f));
+        magnifierSelectedBgPaint.setColor(0x2E1FA8E4);
+        magnifierSelectedBgPaint.setStyle(Paint.Style.FILL);
+        magnifierSelectedTextPaint.setColor(0xFF0B7FB8);
+        magnifierSelectedTextPaint.setTextSize(dp(13f));
+        magnifierSelectedTextPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        magnifierUnselectedTextPaint.setColor(0xFF6A7783);
+        magnifierUnselectedTextPaint.setTextSize(dp(13f));
+        magnifierUnselectedTextPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        magnifierCaretPaint.setColor(0xFF1FA8E4);
+        magnifierCaretPaint.setStyle(Paint.Style.FILL);
+        magnifierCaretPaint.setStrokeCap(Paint.Cap.ROUND);
+        magnifierCaretPaint.setStrokeWidth(dp(2f));
 
         pageGapPaint.setStyle(Paint.Style.FILL);
         pageGapPaint.setColor(context.getColor(com.nless.mypdf.R.color.sp_gap_fill));
@@ -461,6 +497,7 @@ public class PdfOverlayView extends View {
         selectionHandleTouchOffsetY = 0f;
         activeSelectionHandleCenterViewX = Float.NaN;
         activeSelectionHandleCenterViewY = Float.NaN;
+        selectionHandleDragging = false;
     }
 
     /**
@@ -481,6 +518,7 @@ public class PdfOverlayView extends View {
         cachedGeomPage = selectedTextPage;
         cachedGeomStart = textSelectionStart;
         cachedGeomEnd = textSelectionEnd;
+        cachedGeomIndexSet = null;
         return indices;
     }
 
@@ -591,6 +629,7 @@ public class PdfOverlayView extends View {
 
                 case MotionEvent.ACTION_MOVE:
                     if (activeSelectionHandle == SelectionHandle.NONE) return false;
+                    selectionHandleDragging = true;
                     activeSelectionHandleCenterViewX = event.getX() + selectionHandleTouchOffsetX;
                     activeSelectionHandleCenterViewY = event.getY() + selectionHandleTouchOffsetY;
                     updateSelectionHandle(event.getX(), event.getY());
@@ -731,6 +770,9 @@ public class PdfOverlayView extends View {
         }
 
         canvas.restore();
+
+        // 放大镜按屏幕 dp 绘制并做边缘钳制，放在文档变换之外，不随图纸缩放。
+        drawSelectionMagnifier(canvas);
     }
 
     /**
@@ -830,41 +872,248 @@ public class PdfOverlayView extends View {
         canvas.restore();
     }
 
-    /** 逐行选中遮罩：上下按字高微扩、圆角，保证完整罩住中英文字形且行间断开。 */
+    /**
+     * 逐行选中遮罩。v1.2.13：该报价 PDF 的 PDFBox 字框高度偏小，top 只到汉字字身中部，
+     * 旧版仅上扩 0.05h 导致高亮只盖住下半截。这里按行高向上补约 0.85h、向下 0.22h，
+     * 只影响绘制矩形，不改选词命中、手柄锚点与复制所用 bounds。
+     */
     private void flushSelectionRow(Canvas canvas, RectF rowRect, float rowHeight) {
         if (rowRect == null || rowHeight <= 0f) return;
-        float padV = rowHeight * 0.10f;
-        RectF highlight = new RectF(
-                rowRect.left - rowHeight * 0.06f,
-                rowRect.top - padV * 0.5f,
-                rowRect.right + rowHeight * 0.06f,
-                rowRect.bottom + padV
-        );
-        float radius = rowHeight * 0.24f;
-        canvas.drawRoundRect(highlight, radius, radius, textSelectionPaint);
+        float highlightLeft = rowRect.left - rowHeight * 0.06f;
+        float highlightRight = rowRect.right + rowHeight * 0.06f;
+        float highlightTop = rowRect.top - rowHeight * 0.85f;
+        float highlightBottom = rowRect.bottom + rowHeight * 0.22f;
+        float radius = rowHeight * 0.28f;
+        canvas.drawRoundRect(
+                highlightLeft, highlightTop, highlightRight, highlightBottom,
+                radius, radius, textSelectionPaint);
     }
 
+    /**
+     * 标准水滴手柄：尖端贴所选行首/行尾，圆腹在下方，整体为同一填充 Path，
+     * 不再画 anchor→圆心 的细连接线（快速拖动时旧线会被拉成斜长杆）。
+     */
     private void drawSelectionHandle(Canvas canvas, SelectionHandleInfo handle) {
         if (handle == null) return;
         float zoom = Math.max(0.01f, pdfView.getZoom());
-        float radius = selectionHandleRadiusPx / zoom;
+        float r = selectionHandleRadiusPx / zoom;
 
-        // 水滴/圆头手柄：贴住文字端点的短颈 + 实心圆，统一主题青，无白描边、无斜长杆。
-        Paint stemPaint = textSelectionHandlePaint;
-        float oldStroke = stemPaint.getStrokeWidth();
-        Paint.Style oldStyle = stemPaint.getStyle();
-        stemPaint.setStyle(Paint.Style.STROKE);
-        stemPaint.setStrokeWidth(radius * 0.62f);
-        float neckTop = handle.anchorY + radius * 0.12f;
-        float neckBottom = handle.centerY - radius * 0.28f;
-        if (neckBottom > neckTop) {
-            canvas.drawLine(handle.anchorX, neckTop, handle.centerX, neckBottom, stemPaint);
-        }
-        stemPaint.setStyle(oldStyle);
-        stemPaint.setStrokeWidth(oldStroke);
+        float tipX = handle.anchorX;
+        float tipY = handle.anchorY;
+        float cx = handle.centerX;
+        float cy = handle.centerY;
+        float d = Math.max(r * 0.35f, cy - tipY);
 
-        canvas.drawCircle(handle.centerX, handle.centerY, radius, textSelectionHandlePaint);
+        selectionHandlePath.reset();
+        selectionHandlePath.moveTo(tipX, tipY);
+        // 左侧贝塞尔颈：从尖端平滑扩到圆腹左缘。
+        selectionHandlePath.cubicTo(
+                tipX, tipY + d * 0.42f,
+                cx - r * 1.02f, cy - r * 0.55f,
+                cx - r, cy);
+        // 圆腹（从最左点经下半圆到最右点）。
+        RectF oval = new RectF(cx - r, cy - r, cx + r, cy + r);
+        selectionHandlePath.arcTo(oval, 180f, 180f, false);
+        // 右侧贝塞尔颈收回尖端。
+        selectionHandlePath.cubicTo(
+                cx + r * 1.02f, cy - r * 0.55f,
+                tipX, tipY + d * 0.42f,
+                tipX, tipY);
+        selectionHandlePath.close();
+        canvas.drawPath(selectionHandlePath, textSelectionHandlePaint);
     }
+
+    /**
+     * 拖动手柄时在其上方约 20dp 显示的文字条放大镜：分界两侧各取约 3 个汉字宽，
+     * 已选深青字 + 淡青底，未选灰字，中间青色插入柄；松手（selectionHandleDragging=false）即隐藏。
+     * 尺寸全部按屏幕 dp，不随图纸缩放；横向跟随手柄并做屏幕边缘钳制，顶部放不下翻到下方。
+     */
+    private void drawSelectionMagnifier(Canvas canvas) {
+        if (!selectionHandleDragging || activeSelectionHandle == SelectionHandle.NONE) return;
+        if (!hasTextSelection() || pdfView == null) return;
+        int pivotIndex = activeSelectionHandle == SelectionHandle.ANCHOR_A
+                ? textSelectionAnchorA : textSelectionAnchorB;
+        if (pivotIndex < 0 || pivotIndex >= selectedTextPage.glyphs.size()) return;
+        PageGeometry geometry = getPageGeometry(selectedTextPage.pageIndex);
+        if (geometry == null) return;
+
+        PdfTextPage.Glyph pivot = selectedTextPage.glyphs.get(pivotIndex);
+        RectF pivotRect = toPageRect(pivot.normalizedBounds, geometry);
+        float zoom = Math.max(0.01f, pdfView.getZoom());
+        float offsetX = pdfView.getCurrentXOffset();
+        float offsetY = pdfView.getCurrentYOffset();
+
+        boolean startSide = activeSelectionSide == SelectionSide.START;
+        float boundaryPageX = startSide ? pivotRect.left : pivotRect.right;
+        float boundaryViewX = offsetX + (geometry.left + boundaryPageX) * zoom;
+        float rowTopViewY = offsetY + (geometry.top + pivotRect.top) * zoom;
+        float rowBottomViewY = offsetY + (geometry.top + pivotRect.bottom) * zoom;
+
+        // 同一 PDF 文本行内按 x 排序，作为放大镜的取词范围。
+        final int line = pivot.lineIndex;
+        List<Integer> row = new ArrayList<>();
+        for (int i = 0; i < selectedTextPage.glyphs.size(); i++) {
+            if (selectedTextPage.glyphs.get(i).lineIndex == line) row.add(i);
+        }
+        if (row.isEmpty()) return;
+        Collections.sort(row, (a, b) -> {
+            RectF ra = toPageRect(selectedTextPage.glyphs.get(a).normalizedBounds, geometry);
+            RectF rb = toPageRect(selectedTextPage.glyphs.get(b).normalizedBounds, geometry);
+            return Float.compare(ra.left, rb.left);
+        });
+
+        float columnGap = pivotRect.height() * 1.25f;
+        int split = 0;
+        for (int i = 0; i < row.size(); i++) {
+            RectF r = toPageRect(selectedTextPage.glyphs.get(row.get(i)).normalizedBounds, geometry);
+            if (r.left >= boundaryPageX) { split = i; break; }
+            split = i + 1;
+        }
+
+        float textSize = magnifierSelectedTextPaint.getTextSize();
+        float budget = textSize * 3f; // 每侧约 3 个汉字宽；英文数字按实际 advance 折算。
+        float spaceW = magnifierSelectedTextPaint.measureText(" ");
+
+        // 向左取词（倒序收集后反转为阅读顺序），遇到表格列沟即停。
+        List<Integer> left = new ArrayList<>();
+        float leftW = 0f;
+        float prevEdge = boundaryPageX;
+        for (int i = split - 1; i >= 0; i--) {
+            int idx = row.get(i);
+            RectF r = toPageRect(selectedTextPage.glyphs.get(idx).normalizedBounds, geometry);
+            if (prevEdge - r.right > columnGap) break;
+            PdfTextPage.Glyph g = selectedTextPage.glyphs.get(idx);
+            float add = magnifierSelectedTextPaint.measureText(g.text)
+                    + (g.separatorBefore != null && !g.separatorBefore.isEmpty() ? spaceW : 0f);
+            if (leftW + add > budget && !left.isEmpty()) break;
+            left.add(idx);
+            leftW += add;
+            prevEdge = r.left;
+        }
+        Collections.reverse(left);
+
+        // 向右取词（正序）。
+        List<Integer> right = new ArrayList<>();
+        float rightW = 0f;
+        float nextEdge = boundaryPageX;
+        for (int i = split; i < row.size(); i++) {
+            int idx = row.get(i);
+            RectF r = toPageRect(selectedTextPage.glyphs.get(idx).normalizedBounds, geometry);
+            if (r.left - nextEdge > columnGap) break;
+            PdfTextPage.Glyph g = selectedTextPage.glyphs.get(idx);
+            float add = magnifierSelectedTextPaint.measureText(g.text)
+                    + (g.separatorBefore != null && !g.separatorBefore.isEmpty() ? spaceW : 0f);
+            if (rightW + add > budget && !right.isEmpty()) break;
+            right.add(idx);
+            rightW += add;
+            nextEdge = r.right;
+        }
+
+        if (left.isEmpty() && right.isEmpty()) return;
+
+        float padH = dp(12f);
+        float bubbleH = dp(40f);
+        float radius = dp(14f);
+        float caretH = dp(6f);
+        float caretHalfW = dp(6f);
+        float gap = dp(20f);
+        float bubbleW = padH * 2f + leftW + rightW;
+        float maxW = getWidth() - dp(24f);
+        if (bubbleW > maxW) bubbleW = maxW;
+
+        float bubbleLeft = boundaryViewX - bubbleW / 2f;
+        bubbleLeft = Math.max(dp(12f), Math.min(bubbleLeft, getWidth() - dp(12f) - bubbleW));
+        float caretX = Math.max(bubbleLeft + radius,
+                Math.min(boundaryViewX, bubbleLeft + bubbleW - radius));
+
+        boolean showAbove = rowTopViewY - gap - caretH - bubbleH >= dp(56f);
+        float bubbleTop;
+        float caretTipY;
+        if (showAbove) {
+            bubbleTop = rowTopViewY - gap - caretH - bubbleH;
+            caretTipY = bubbleTop + bubbleH + caretH;
+        } else {
+            bubbleTop = rowBottomViewY + gap + caretH;
+            caretTipY = bubbleTop - caretH;
+        }
+        RectF bubble = new RectF(bubbleLeft, bubbleTop, bubbleLeft + bubbleW, bubbleTop + bubbleH);
+
+        // 气泡底 + 描边。
+        canvas.drawRoundRect(bubble, radius, radius, magnifierBgPaint);
+        canvas.drawRoundRect(bubble, radius, radius, magnifierBorderPaint);
+
+        // 指向选择边界的小三角（与气泡同底，后画以盖住接缝描边）。
+        magnifierBubblePath.reset();
+        if (showAbove) {
+            magnifierBubblePath.moveTo(caretX - caretHalfW, bubble.bottom - dp(0.5f));
+            magnifierBubblePath.lineTo(caretX, caretTipY);
+            magnifierBubblePath.lineTo(caretX + caretHalfW, bubble.bottom - dp(0.5f));
+        } else {
+            magnifierBubblePath.moveTo(caretX - caretHalfW, bubble.top + dp(0.5f));
+            magnifierBubblePath.lineTo(caretX, caretTipY);
+            magnifierBubblePath.lineTo(caretX + caretHalfW, bubble.top + dp(0.5f));
+        }
+        magnifierBubblePath.close();
+        canvas.drawPath(magnifierBubblePath, magnifierBgPaint);
+        Paint.Style oldStyle = magnifierBorderPaint.getStyle();
+        float oldW = magnifierBorderPaint.getStrokeWidth();
+        magnifierBorderPaint.setStyle(Paint.Style.STROKE);
+        magnifierBorderPaint.setStrokeWidth(dp(1f));
+        canvas.drawPath(magnifierBubblePath, magnifierBorderPaint);
+        magnifierBorderPaint.setStyle(oldStyle);
+        magnifierBorderPaint.setStrokeWidth(oldW);
+
+        // 文字基线与已选淡青底。
+        Paint.FontMetrics fm = magnifierSelectedTextPaint.getFontMetrics();
+        float baseline = bubble.centerY() - (fm.ascent + fm.descent) / 2f;
+        float textTop = baseline + fm.ascent;
+        float textBottom = baseline + fm.descent;
+        float bgPadV = dp(2.5f);
+        float bgRadius = dp(5f);
+
+        Set<Integer> selectedSet = selectedIndexSet();
+        float x = bubbleLeft + padH;
+        x = drawMagnifierGlyphs(canvas, left, x, baseline, textTop, textBottom, bgPadV, bgRadius,
+                spaceW, selectedSet);
+        float caretXText = x;
+        drawMagnifierGlyphs(canvas, right, x, baseline, textTop, textBottom, bgPadV, bgRadius,
+                spaceW, selectedSet);
+
+        // 中间插入柄 + 顶部小圆点。
+        float caretTop = textTop - dp(1f);
+        float caretBottom = textBottom + dp(1f);
+        canvas.drawLine(caretXText, caretTop, caretXText, caretBottom, magnifierCaretPaint);
+        canvas.drawCircle(caretXText, caretTop, dp(2.1f), magnifierCaretPaint);
+    }
+
+    private float drawMagnifierGlyphs(Canvas canvas, List<Integer> indices, float x, float baseline,
+                                      float textTop, float textBottom, float bgPadV, float bgRadius,
+                                      float spaceW, Set<Integer> selectedSet) {
+        for (int idx : indices) {
+            PdfTextPage.Glyph g = selectedTextPage.glyphs.get(idx);
+            if (g.separatorBefore != null && !g.separatorBefore.isEmpty()) x += spaceW;
+            float w = magnifierSelectedTextPaint.measureText(g.text);
+            boolean selected = selectedSet.contains(idx);
+            if (selected) {
+                RectF bg = new RectF(x - dp(2f), textTop - bgPadV,
+                        x + w + dp(2f), textBottom + bgPadV);
+                canvas.drawRoundRect(bg, bgRadius, bgRadius, magnifierSelectedBgPaint);
+                canvas.drawText(g.text, x, baseline, magnifierSelectedTextPaint);
+            } else {
+                canvas.drawText(g.text, x, baseline, magnifierUnselectedTextPaint);
+            }
+            x += w;
+        }
+        return x;
+    }
+
+    private Set<Integer> selectedIndexSet() {
+        if (cachedGeomIndexSet == null) {
+            cachedGeomIndexSet = new HashSet<>(selectedIndices());
+        }
+        return cachedGeomIndexSet;
+    }
+
 
     /**
      * 两个端点使用固定的向外偏移，不再在“选区宽度小于 56dp”时才临时展开。

@@ -16,8 +16,26 @@ object ViewerPrefs {
     private const val KEY_DWG_ENGINE = "dwg_engine"
     private const val KEY_WEB_RENDER_WORKER = "web_render_worker_experimental"
     private const val KEY_ACEX_FULL_CACHE = "acex_full_cache_experimental"
+    private const val KEY_ACEX_FULL_MIGRATED = "acex_full_migrated_v1213"
+    private const val KEY_CACHE_MODE = "cad_cache_mode"
+    private const val KEY_CACHE_MANUAL_KIND = "cad_cache_manual_kind"
+    private const val KEY_ACEX_SIZE_THRESHOLD_MB = "acex_size_threshold_mb"
     private const val KEY_ACEX_OPENS_PREFIX = "acex_opens_v1_"
     private const val KEY_CAD_ZOOM_SPEED = "cad_zoom_speed"
+
+    /** v1.2.13：CAD 默认缓存模式。自动=按大小/打开情况选首选固化轨道；手动=固定一种。 */
+    const val CACHE_MODE_AUTO = "auto"
+    const val CACHE_MODE_MANUAL = "manual"
+
+    /** 三种缓存轨道：极速包 ACEX / Web(DXF) 转换 / 原生模型。 */
+    const val CACHE_KIND_ACEX = "acex"
+    const val CACHE_KIND_WEB = "web"
+    const val CACHE_KIND_NATIVE = "native"
+
+    /** 自动模式下 Web 转换与极速包的源文件大小分界，默认对齐原大图门槛 8MB。 */
+    const val ACEX_SIZE_THRESHOLD_DEFAULT_MB = 8
+    const val ACEX_SIZE_THRESHOLD_MIN_MB = 1
+    const val ACEX_SIZE_THRESHOLD_MAX_MB = 512
 
     /**
      * v1.2.07 CAD 缩放倍速：0.1～5，默认 0.7（比标准慢，精细图纸好对准）。
@@ -49,6 +67,69 @@ object ViewerPrefs {
 
     fun setAcexFullCacheExperimental(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ACEX_FULL_CACHE, enabled).apply()
+    }
+
+    /**
+     * v1.2.13：旧「全量极速缓存实验」一次性迁移。曾开启的用户迁移为手动极速包，
+     * 语义与“不限大小都生成极速包”一致；未开启的用户落到默认自动策略。
+     * 迁移标记只写一次，之后用户在新设置页的选择不再被旧布尔覆盖。
+     */
+    private fun migrateAcexFullIfNeeded(context: Context) {
+        val p = prefs(context)
+        if (p.getBoolean(KEY_ACEX_FULL_MIGRATED, false)) return
+        val edit = p.edit().putBoolean(KEY_ACEX_FULL_MIGRATED, true)
+        if (p.getBoolean(KEY_ACEX_FULL_CACHE, false)) {
+            edit.putString(KEY_CACHE_MODE, CACHE_MODE_MANUAL)
+                .putString(KEY_CACHE_MANUAL_KIND, CACHE_KIND_ACEX)
+        }
+        edit.apply()
+    }
+
+    /** 旧全量实验是否在本次升级被迁移为手动极速包（用于查看设置页的一次性说明）。 */
+    fun acexFullMigratedToManual(context: Context): Boolean {
+        val p = prefs(context)
+        return p.getBoolean(KEY_ACEX_FULL_MIGRATED, false) &&
+            p.getBoolean(KEY_ACEX_FULL_CACHE, false) &&
+            cacheMode(context) == CACHE_MODE_MANUAL &&
+            manualCacheKind(context) == CACHE_KIND_ACEX
+    }
+
+    fun cacheMode(context: Context): String {
+        migrateAcexFullIfNeeded(context)
+        val value = prefs(context).getString(KEY_CACHE_MODE, CACHE_MODE_AUTO)
+        return if (value == CACHE_MODE_MANUAL) CACHE_MODE_MANUAL else CACHE_MODE_AUTO
+    }
+
+    fun setCacheMode(context: Context, mode: String) {
+        val value = if (mode == CACHE_MODE_MANUAL) CACHE_MODE_MANUAL else CACHE_MODE_AUTO
+        prefs(context).edit().putString(KEY_CACHE_MODE, value).apply()
+    }
+
+    fun manualCacheKind(context: Context): String {
+        val value = prefs(context).getString(KEY_CACHE_MANUAL_KIND, CACHE_KIND_ACEX)
+        return when (value) {
+            CACHE_KIND_WEB, CACHE_KIND_NATIVE, CACHE_KIND_ACEX -> value
+            else -> CACHE_KIND_ACEX
+        }
+    }
+
+    fun setManualCacheKind(context: Context, kind: String) {
+        val value = when (kind) {
+            CACHE_KIND_WEB, CACHE_KIND_NATIVE -> kind
+            else -> CACHE_KIND_ACEX
+        }
+        prefs(context).edit().putString(KEY_CACHE_MANUAL_KIND, value).apply()
+    }
+
+    fun acexSizeThresholdMb(context: Context): Int {
+        val raw = prefs(context).getInt(
+            KEY_ACEX_SIZE_THRESHOLD_MB, ACEX_SIZE_THRESHOLD_DEFAULT_MB)
+        return raw.coerceIn(ACEX_SIZE_THRESHOLD_MIN_MB, ACEX_SIZE_THRESHOLD_MAX_MB)
+    }
+
+    fun setAcexSizeThresholdMb(context: Context, mb: Int) {
+        val value = mb.coerceIn(ACEX_SIZE_THRESHOLD_MIN_MB, ACEX_SIZE_THRESHOLD_MAX_MB)
+        prefs(context).edit().putInt(KEY_ACEX_SIZE_THRESHOLD_MB, value).apply()
     }
 
     /** 方案 C：记录同一缓存键（库文件即内容 SHA）的累计打开次数，用于“二次打开固化”。 */

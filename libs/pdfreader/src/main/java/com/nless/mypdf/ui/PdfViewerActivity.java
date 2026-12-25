@@ -1321,15 +1321,17 @@ public class PdfViewerActivity extends AppCompatActivity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        // v1.2.13：与拖动放大镜同一套浅材质——95% 白实底 + 天青 52% 描边。
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xF20B1013);
-        bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), 0x29FFFFFF);
+        bg.setColor(0xF2FFFFFF);
+        bg.setCornerRadius(dp(15));
+        bg.setStroke(dp(1), 0x851FA8E4);
         bar.setBackground(bg);
         bar.setElevation(dp(12));
         bar.setPadding(dp(4), 0, dp(4), 0);
 
         selectionCopyButton = makeCapsuleButton("复制", 0xFF1FA8E4);
+        selectionCopyButton.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         selectionCopyButton.setOnClickListener(v -> {
             copySelectedPdfText();
             clearTextSelectionUi();
@@ -1340,9 +1342,9 @@ public class PdfViewerActivity extends AppCompatActivity {
                 dp(1), dp(20));
         dividerLp.setMargins(dp(2), 0, dp(2), 0);
         divider.setLayoutParams(dividerLp);
-        divider.setBackgroundColor(0x22FFFFFF);
+        divider.setBackgroundColor(0x381FA8E4);
 
-        selectionSelectAllButton = makeCapsuleButton("全选", 0xFFD7E0E8);
+        selectionSelectAllButton = makeCapsuleButton("全选", 0xFF46535E);
         selectionSelectAllButton.setOnClickListener(v -> {
             if (pdfOverlay != null) {
                 pdfOverlay.selectAllTextOnPage();
@@ -3363,6 +3365,7 @@ public class PdfViewerActivity extends AppCompatActivity {
             icons = new int[]{R.drawable.ic_sp_search, R.drawable.ic_sp_pen, R.drawable.ic_sp_share};
         }
 
+        float maxLabelTextWidth = 0f;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundResource(R.drawable.bg_sp_menu_panel);
@@ -3397,6 +3400,8 @@ public class PdfViewerActivity extends AppCompatActivity {
             label.setTextSize(14f);
             // v1.0.23：白 95% 底上写墨色；以前的 #DDE7EC 只在深色黑板上成立
             label.setTextColor(getColor(R.color.sp_text_on_glass));
+            maxLabelTextWidth = Math.max(
+                    maxLabelTextWidth, label.getPaint().measureText(labels[k]));
             row.addView(label);
 
             row.setOnClickListener(v -> {
@@ -3416,9 +3421,13 @@ public class PdfViewerActivity extends AppCompatActivity {
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
         }
 
-        // 宽度：屏宽 − 48dp，上限 168dp。240dp（v1.0.16 及以前）→ 188dp（v1.0.17）→ 168dp（v1.0.23），
-        // 三行短标签之外不再留余量，浮在纸面上更像一枚小菜单。
-        int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(168));
+        // v1.2.13：宽度包裹最长一行（面板 8*2 + 行内 10*2 + 图标 20 + 图文间距 10 + 文字），
+        // 左右视觉边距同为 18dp；以后新增/加长选项自动变宽，上限屏宽−48dp。
+        int wrapWidth = dp(8) * 2 + dp(10) * 2 + dp(20) + dp(10)
+                + (int) Math.ceil(maxLabelTextWidth);
+        int width = Math.min(
+                Math.max(wrapWidth, dp(112)),
+                getResources().getDisplayMetrics().widthPixels - dp(48));
         android.widget.PopupWindow popup = new android.widget.PopupWindow(
                 panel, width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));

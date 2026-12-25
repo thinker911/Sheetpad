@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -1102,6 +1103,8 @@ private fun CacheSettingsScreen(
                 .navigationBarsPadding()
         ) {
             Spacer(Modifier.height(6.dp))
+            CacheModeCard()
+            Spacer(Modifier.height(10.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1192,7 +1195,6 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var engine by remember { mutableStateOf(ViewerPrefs.dwgEngine(context)) }
     var renderWorker by remember { mutableStateOf(ViewerPrefs.webRenderWorkerExperimental(context)) }
-    var fullAcex by remember { mutableStateOf(ViewerPrefs.acexFullCacheExperimental(context)) }
 
     Column(
         Modifier
@@ -1275,30 +1277,29 @@ private fun ViewerSettingsScreen(onBack: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(10.dp))
-            // v1.2.02 方案 B：全量极速缓存实验，默认关闭。关闭时仍有大图/二次打开/高耗时智能固化。
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Palette.card)
-                    .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("全量极速缓存实验", fontSize = 15.sp, color = Palette.text)
-                    Spacer(Modifier.height(3.dp))
-                    Text("开启后中小图纸空闲时也生成极速包；更占空间，首次仍需转换", fontSize = 12.sp, color = Palette.sub)
+            // v1.2.13：「全量极速缓存实验」开关移除，职能并入缓存设置的
+            // 自动/手动默认缓存模式；仅对从旧开关迁移过来的用户显示一次去向说明。
+            if (ViewerPrefs.acexFullMigratedToManual(context)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0x175FD39A))
+                        .border(
+                            BorderStroke(1.dp, Color(0x4D5FD39A)),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        "「全量极速缓存实验」已移至 缓存设置 → 默认缓存模式：当前为手动极速包，对所有大小生效。",
+                        fontSize = 12.sp,
+                        color = Color(0xFFA9D8C2),
+                        lineHeight = 17.sp
+                    )
                 }
-                Switch(
-                    checked = fullAcex,
-                    onCheckedChange = { enabled ->
-                        fullAcex = enabled
-                        ViewerPrefs.setAcexFullCacheExperimental(context, enabled)
-                    }
-                )
+                Spacer(Modifier.height(10.dp))
             }
-            Spacer(Modifier.height(10.dp))
             // v1.2.07：CAD 缩放倍速，三种看图页（Web / 极速包 / 原生）统一读这一项。
             CadZoomSpeedRow(
                 value = ViewerPrefs.cadZoomSpeed(context),
@@ -1459,6 +1460,398 @@ private fun ViewerEngineCard(
         }
         if (selected) {
             Text("当前", fontSize = 12.5.sp, color = Palette.accent)
+        }
+    }
+}
+
+/**
+ * v1.2.13：缓存设置顶部「默认缓存模式」卡。
+ *
+ * 自动：一个 Web 转换 / 极速包大小分界（默认 8MB），原生模型按格式与引擎路由、不参与大小分段；
+ * 手动：极速包 / Web / 原生三选一作为首选固化轨道。这里只决定“主动固化策略”，
+ * 不删除已有缓存命中，也不关闭 DXF/天正/生成失败的解析兜底。
+ */
+@Composable
+private fun CacheModeCard() {
+    val context = LocalContext.current
+    var mode by remember { mutableStateOf(ViewerPrefs.cacheMode(context)) }
+    var manualKind by remember { mutableStateOf(ViewerPrefs.manualCacheKind(context)) }
+    var threshold by remember { mutableStateOf(ViewerPrefs.acexSizeThresholdMb(context)) }
+    var editThreshold by remember { mutableStateOf(false) }
+    val auto = mode == ViewerPrefs.CACHE_MODE_AUTO
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.card)
+            .border(BorderStroke(1.dp, Palette.accentLine.copy(alpha = 0.35f)), RoundedCornerShape(12.dp))
+            .padding(14.dp)
+    ) {
+        Text("默认缓存模式", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (auto) "自动按文件大小与打开情况选择首选缓存；已有缓存仍直接命中，失败自动兜底。"
+            else "手动时所有 CAD 文件优先使用指定缓存；格式不支持或生成失败仍按原链路兜底。",
+            fontSize = 12.sp,
+            color = Palette.sub,
+            lineHeight = 17.sp
+        )
+        Spacer(Modifier.height(12.dp))
+
+        // 自动 / 手动 分段。
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(Palette.bg)
+                .border(BorderStroke(1.dp, Palette.line), RoundedCornerShape(11.dp))
+                .padding(3.dp)
+        ) {
+            CacheSegment("自动", auto, Modifier.weight(1f)) {
+                ViewerPrefs.setCacheMode(context, ViewerPrefs.CACHE_MODE_AUTO)
+                mode = ViewerPrefs.CACHE_MODE_AUTO
+            }
+            CacheSegment("手动", !auto, Modifier.weight(1f)) {
+                ViewerPrefs.setCacheMode(context, ViewerPrefs.CACHE_MODE_MANUAL)
+                mode = ViewerPrefs.CACHE_MODE_MANUAL
+            }
+        }
+
+        if (auto) {
+            CacheSectionLabel("按大小首选", "点数值改分界")
+            CacheIconKindRow(
+                R.drawable.ic_sp_layers_doc, Color(0xFFE7B36A),
+                "Web 转换缓存", "复杂天正 / 首次 DWG 转换结果"
+            ) {
+                CacheRangeTag("0–$threshold MB")
+            }
+            CacheIconKindRow(
+                R.drawable.ic_sp_bolt, Color(0xFF1FA8E4),
+                "极速包 ACEX", "预渲染画面，二次打开最快"
+            ) {
+                CacheRangeTag("≥$threshold MB", editing = true, onClick = { editThreshold = true })
+            }
+
+            CacheSectionLabel("按格式 / 引擎固定", "不参与大小分段")
+            CacheIconKindRow(
+                R.drawable.ic_sp_chip, Color(0xFF5FD39A),
+                "原生模型缓存", "DXF 始终走原生；DWG 按查看引擎与天正路由"
+            ) {
+                CacheFixedTag("格式路由")
+            }
+
+            CacheSectionLabel("手动默认模式", "自动时不可选")
+            Column(Modifier.alpha(0.35f)) {
+                CacheRadioRow("极速包 ACEX", null, manualKind == ViewerPrefs.CACHE_KIND_ACEX)
+                CacheRadioRow("Web 转换缓存", null, manualKind == ViewerPrefs.CACHE_KIND_WEB)
+                CacheRadioRow("原生模型缓存", null, manualKind == ViewerPrefs.CACHE_KIND_NATIVE)
+            }
+        } else {
+            CacheSectionLabel("大小分界", "手动时不可设")
+            Column(Modifier.alpha(0.35f)) {
+                CacheIconKindRow(
+                    R.drawable.ic_sp_layers_doc, Color(0xFFE7B36A),
+                    "Web 转换缓存", null
+                ) { CacheRangeTag("0–$threshold MB") }
+                CacheIconKindRow(
+                    R.drawable.ic_sp_bolt, Color(0xFF1FA8E4),
+                    "极速包 ACEX", null
+                ) { CacheRangeTag("≥$threshold MB") }
+                CacheIconKindRow(
+                    R.drawable.ic_sp_chip, Color(0xFF5FD39A),
+                    "原生模型缓存", null
+                ) { CacheFixedTag("格式路由") }
+            }
+
+            CacheSectionLabel("默认缓存模式", "所有 CAD 首选")
+            CacheRadioRow(
+                "极速包 ACEX", "空闲后预渲染，二次打开最快，占用最大",
+                manualKind == ViewerPrefs.CACHE_KIND_ACEX
+            ) {
+                ViewerPrefs.setManualCacheKind(context, ViewerPrefs.CACHE_KIND_ACEX)
+                manualKind = ViewerPrefs.CACHE_KIND_ACEX
+            }
+            CacheRadioRow(
+                "Web 转换缓存", "保留 DWG→DXF 转换结果，适合复杂天正图",
+                manualKind == ViewerPrefs.CACHE_KIND_WEB
+            ) {
+                ViewerPrefs.setManualCacheKind(context, ViewerPrefs.CACHE_KIND_WEB)
+                manualKind = ViewerPrefs.CACHE_KIND_WEB
+            }
+            CacheRadioRow(
+                "原生模型缓存", "解析二进制，体积小；DXF 始终走该内核",
+                manualKind == ViewerPrefs.CACHE_KIND_NATIVE
+            ) {
+                ViewerPrefs.setManualCacheKind(context, ViewerPrefs.CACHE_KIND_NATIVE)
+                manualKind = ViewerPrefs.CACHE_KIND_NATIVE
+            }
+
+            Text(
+                "已有其它缓存仍可在看图页切换命中；DXF、天正代理对象、极速包生成失败等按现有链路兜底。",
+                fontSize = 11.sp,
+                color = Palette.sub,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+    }
+
+    if (editThreshold) {
+        CacheThresholdDialog(
+            current = threshold,
+            onCancel = { editThreshold = false },
+            onConfirm = {
+                ViewerPrefs.setAcexSizeThresholdMb(context, it)
+                threshold = it
+                editThreshold = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun CacheSegment(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .then(
+                if (selected) Modifier
+                    .background(Palette.accentSoft)
+                    .border(BorderStroke(1.dp, Palette.accentLine), RoundedCornerShape(9.dp))
+                else Modifier
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text,
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) Palette.accentText else Palette.sub
+        )
+    }
+}
+
+@Composable
+private fun CacheSectionLabel(text: String, hint: String? = null) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 14.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB7C2C8))
+        if (hint != null) Text(hint, fontSize = 10.5.sp, color = Color(0xFF5F6D75))
+    }
+}
+
+@Composable
+private fun CacheIconKindRow(
+    iconRes: Int,
+    tint: Color,
+    name: String,
+    desc: String?,
+    trailing: @Composable () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(tint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+            if (desc != null) {
+                Text(desc, fontSize = 10.5.sp, color = Palette.sub, lineHeight = 14.sp)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        trailing()
+    }
+}
+
+@Composable
+private fun CacheRangeTag(text: String, editing: Boolean = false, onClick: (() -> Unit)? = null) {
+    val mod = Modifier
+        .clip(RoundedCornerShape(9.dp))
+        .background(Palette.bg)
+        .border(
+            BorderStroke(1.dp, if (editing) Palette.accent else Color(0x1AFFFFFF)),
+            RoundedCornerShape(9.dp)
+        )
+        .padding(horizontal = 9.dp, vertical = 7.dp)
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+    Box(mod) {
+        Text(text, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Palette.accentText)
+    }
+}
+
+@Composable
+private fun CacheFixedTag(text: String) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(Color(0x0DFFFFFF))
+            .border(BorderStroke(1.dp, Color(0x17FFFFFF)), RoundedCornerShape(9.dp))
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+    ) {
+        Text(text, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF9AA7AF))
+    }
+}
+
+@Composable
+private fun CacheRadioRow(
+    name: String,
+    desc: String?,
+    selected: Boolean,
+    onClick: (() -> Unit)? = null
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 9.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(19.dp)
+                .border(
+                    BorderStroke(1.8.dp, if (selected) Palette.accent else Color(0xFF5F6D75)),
+                    RoundedCornerShape(50)
+                )
+                .then(
+                    if (selected) Modifier.background(Palette.accent, RoundedCornerShape(50))
+                    else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White)
+                )
+            }
+        }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                name,
+                fontSize = 13.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                color = if (selected) Palette.accentText else Palette.text
+            )
+            if (desc != null) {
+                Text(desc, fontSize = 10.5.sp, color = Palette.sub, lineHeight = 14.sp)
+            }
+        }
+    }
+}
+
+/** 自动模式 Web / 极速包分界 MB 输入：1～512，非法回退由确定按钮拦截。 */
+@Composable
+private fun CacheThresholdDialog(current: Int, onCancel: () -> Unit, onConfirm: (Int) -> Unit) {
+    var text by remember { mutableStateOf(current.toString()) }
+    val min = ViewerPrefs.ACEX_SIZE_THRESHOLD_MIN_MB
+    val max = ViewerPrefs.ACEX_SIZE_THRESHOLD_MAX_MB
+    val value = text.toIntOrNull()
+    val valid = value != null && value in min..max
+
+    Dialog(onDismissRequest = onCancel) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF161B22))
+                .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(18.dp))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Web / 极速包分界", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "小于该值首选 Web 转换缓存，大于等于该值首选极速包。\n可填 $min～$max MB；二次打开、慢首帧等智能固化仍生效。",
+                fontSize = 12.5.sp,
+                color = Color(0xFF8A97A3),
+                textAlign = TextAlign.Center,
+                lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Palette.bg)
+                    .border(
+                        BorderStroke(1.dp, if (text.isEmpty() || valid) Palette.accentLine else Palette.danger),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicTextField(
+                    value = text,
+                    onValueChange = { input -> text = input.filter { it.isDigit() }.take(3) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 22.sp, color = Palette.text),
+                    cursorBrush = SolidColor(Palette.accent),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Text("MB", fontSize = 13.sp, color = Palette.sub)
+            }
+            if (!valid && text.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "请填 $min～$max 之间的数字",
+                    fontSize = 11.5.sp,
+                    color = Palette.danger,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                DialogButton(
+                    text = "取消",
+                    modifier = Modifier.weight(1f),
+                    background = Color.Transparent,
+                    borderColor = Color(0x29FFFFFF),
+                    textColor = Color(0xFFC7D3D9),
+                    onClick = onCancel
+                )
+                DialogButton(
+                    text = "确定",
+                    modifier = Modifier.weight(1f),
+                    background = if (valid) Palette.accent else Color(0x241FA8E4),
+                    borderColor = Color.Transparent,
+                    textColor = if (valid) Color(0xFF062A25) else Palette.sub,
+                    enabled = valid,
+                    onClick = { value?.let(onConfirm) }
+                )
+            }
         }
     }
 }

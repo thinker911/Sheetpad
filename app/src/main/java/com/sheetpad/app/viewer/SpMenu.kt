@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -85,7 +87,7 @@ private class MenuPosProvider(
 fun SpMenuPanel(
     expanded: Boolean,
     onDismiss: () -> Unit,
-    width: Dp = 168.dp,
+    width: Dp = Dp.Unspecified,
     content: @Composable ColumnScope.() -> Unit
 ) {
     if (!expanded) return
@@ -97,9 +99,17 @@ fun SpMenuPanel(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true)
     ) {
+        // v1.2.13：默认宽度包裹最长一行（IntrinsicSize.Max 让 fillMaxWidth 的行等宽铺满），
+        // 左右边距由行 paddingH10 + 面板 padding8 固定为 18dp；显式传入 width 时仍用固定宽。
+        val widthModifier = if (width == Dp.Unspecified) {
+            Modifier
+                .width(IntrinsicSize.Max)
+                .widthIn(max = 300.dp)
+        } else {
+            Modifier.width(width)
+        }
         Column(
-            modifier = Modifier
-                .width(width)
+            modifier = widthModifier
                 .shadow(18.dp, RoundedCornerShape(18.dp))
                 .clip(RoundedCornerShape(18.dp))
                 .background(MENU_BG)

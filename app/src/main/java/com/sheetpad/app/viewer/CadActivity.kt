@@ -925,20 +925,26 @@ class WebDwgShellActivity : ComponentActivity() {
             val key = cacheKey ?: return
             val sourceBytes = sourceFile?.length() ?: 0L
 
-            // v1.2.02 缓存固化策略：
-            //  A 现有：大图（≥8MB）空闲后生成极速包；
-            //  B 实验：查看设置里开启“全量极速缓存”后，不限大小尝试；
-            //  C 智能：同一图纸第二次打开，或本次首帧明显偏慢（≥8s），也在空闲后固化。
-            // 已在 ACEX 包模式时上面提前 return，不会走到这里重复打包。
+            // v1.2.13 缓存模式：
+            //  自动——大小分界（默认 8MB，可在缓存设置调整）/ 二次打开 / 慢首帧 触发极速包固化；
+            //  手动极速包——不限大小，等同旧“全量极速缓存实验”；
+            //  手动 Web / 原生——不主动调度极速包，DXF 安全转换与原生内核缓存按各自链路进行。
+            // 已生成缓存的命中、解析兜底与下方 DXF 延迟导出保护不受影响。
             val openCount = ViewerPrefs.bumpAcexOpenCount(applicationContext, key)
-            val fullExperiment = ViewerPrefs.acexFullCacheExperimental(applicationContext)
-            val largeSource = sourceBytes >= ACEX_MIN_SOURCE_BYTES
+            val cacheMode = ViewerPrefs.cacheMode(applicationContext)
+            val manualKind = ViewerPrefs.manualCacheKind(applicationContext)
+            val acexThresholdBytes =
+                ViewerPrefs.acexSizeThresholdMb(applicationContext) * 1024L * 1024L
+            val largeSource = sourceBytes >= acexThresholdBytes
             val slowFirstFrame = elapsedSeconds >= ACEX_ADOPT_SLOW_SECONDS
+            val manualAcexAll = cacheMode == ViewerPrefs.CACHE_MODE_MANUAL &&
+                manualKind == ViewerPrefs.CACHE_KIND_ACEX
             val adoptReason = when {
-                largeSource -> "large"
-                fullExperiment -> "full-experiment"
-                openCount >= 2 -> "reopen#$openCount"
-                slowFirstFrame -> "slow-${elapsedText}s"
+                manualAcexAll -> "manual-acex"
+                cacheMode == ViewerPrefs.CACHE_MODE_AUTO && largeSource -> "large"
+                cacheMode == ViewerPrefs.CACHE_MODE_AUTO && openCount >= 2 -> "reopen#$openCount"
+                cacheMode == ViewerPrefs.CACHE_MODE_AUTO && slowFirstFrame ->
+                    "slow-${elapsedText}s"
                 else -> null
             }
             val adoptWanted = ACEX_ENABLED && adoptReason != null
