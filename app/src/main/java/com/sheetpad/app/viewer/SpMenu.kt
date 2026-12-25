@@ -1,0 +1,165 @@
+package com.sheetpad.app.viewer
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import com.sheetpad.app.ui.Palette
+
+/**
+ * v1.2.08：CAD 看图页统一的下拉菜单面板（B 版：深色底 + 图标 + 文字）。
+ *
+ * 为什么不用 Material3 的 DropdownMenu：它自带上下 8dp 留白、系统阴影和不可控的最小宽度，
+ * 做不出 PDF 页「圆角 18 / 内边距 8 / 行高 48 / 行内圆角 12 / 图标 20dp + 间距 10dp」那种紧凑感，
+ * 而且底色与描边只能靠 modifier 硬盖，圆角一裁就把阴影削平。这里改成自绘 Popup。
+ *
+ * 排版规格对齐 PDF 阅读页的 showMainMenu()（Panel 圆角 18、行 48、行内圆角 12、图标 20、文字 14sp），
+ * 底色沿用 CAD 画布的深色系，图标用天青，与顶栏浮钮、底部三键同一套。
+ */
+private val MENU_BG = Color(0xFA10161B)
+private val MENU_LINE = Color(0x1AFFFFFF)
+
+/**
+ * 右对齐锚点、向下 8dp 展开；下方空间不够时翻到锚点上方。
+ * Material3 的 DropdownMenu 也这么放，但位置由它内部实现，宽度/边距不可控，所以自己算。
+ */
+private class MenuPosProvider(
+    private val gap: Int,
+    private val margin: Int
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize
+    ): IntOffset {
+        val maxX = (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin)
+        val x = (anchorBounds.right - popupContentSize.width).coerceIn(margin, maxX)
+        val below = anchorBounds.bottom + gap
+        val y = if (below + popupContentSize.height <= windowSize.height - margin) {
+            below
+        } else {
+            (anchorBounds.top - gap - popupContentSize.height).coerceAtLeast(margin)
+        }
+        return IntOffset(x, y)
+    }
+}
+
+/**
+ * 下拉面板。锚点就是包住调用点的那个 Box，所以调用姿势为：
+ * ```
+ * Box { 顶栏圆钮; SpMenuPanel(expanded, onDismiss) { SpMenuRow(...) } }
+ * ```
+ */
+@Composable
+fun SpMenuPanel(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    width: Dp = 168.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    if (!expanded) return
+    val density = LocalDensity.current
+    val gap = with(density) { 8.dp.roundToPx() }
+    val margin = with(density) { 12.dp.roundToPx() }
+    Popup(
+        popupPositionProvider = MenuPosProvider(gap, margin),
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(width)
+                .shadow(18.dp, RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(18.dp))
+                .background(MENU_BG)
+                .border(1.dp, MENU_LINE, RoundedCornerShape(18.dp))
+                .padding(8.dp),
+            content = content
+        )
+    }
+}
+
+/**
+ * 面板里的一行：高 48、行内圆角 12、左内 10、图标 20 与文字间距 10、文字 14sp。
+ *
+ * [active] 用于「缓存方式」这类带选中态的单选菜单：当前项文字转天青、右侧补一个 ✓。
+ * [enabled] 为 false 时图标与文字一起降为次要色，点击不响应。
+ */
+@Composable
+fun SpMenuRow(
+    label: String,
+    iconRes: Int? = null,
+    iconTint: Color = Palette.accent,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (iconRes != null) {
+            Icon(
+                painterResource(iconRes),
+                contentDescription = null,
+                tint = if (enabled) iconTint else Palette.sub,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            color = when {
+                !enabled -> Palette.sub
+                active -> Palette.accent
+                else -> Palette.text
+            }
+        )
+        if (active) {
+            Spacer(Modifier.weight(1f))
+            Text(
+                "✓",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.accent
+            )
+        }
+    }
+}

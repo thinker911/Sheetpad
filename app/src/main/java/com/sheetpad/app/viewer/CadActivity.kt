@@ -1231,20 +1231,11 @@ private fun WebDwgShellOverlay(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        androidx.compose.material3.DropdownMenu(
-                            expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false },
-                            modifier = Modifier
-                                .width(168.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFA10161B))
-                                .border(
-                                    androidx.compose.foundation.BorderStroke(1.dp, Color(0x1AFFFFFF)),
-                                    RoundedCornerShape(12.dp)
-                                )
-                        ) {
-                            androidx.compose.material3.DropdownMenuItem(
-                                text = { Text("分享文件", fontSize = 13.5.sp, color = Palette.text) },
+                        // v1.2.08：换成与 PDF 阅读页同一套「图标 + 文字」下拉面板，文字同步收短为「分享」。
+                        SpMenuPanel(expanded = menuOpen, onDismiss = { menuOpen = false }) {
+                            SpMenuRow(
+                                label = "分享",
+                                iconRes = R.drawable.ic_share,
                                 onClick = {
                                     menuOpen = false
                                     onShare()
@@ -1760,18 +1751,8 @@ internal fun CacheKindEntry(
                 modifier = Modifier.size(20.dp)
             )
         }
-        androidx.compose.material3.DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier
-                .width(218.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFA10161B))
-                .border(
-                    androidx.compose.foundation.BorderStroke(1.dp, Color(0x1AFFFFFF)),
-                    RoundedCornerShape(12.dp)
-                )
-        ) {
+        // v1.2.08：与顶栏三点菜单统一成同一套下拉面板（深色底 + 20dp 图标 + 48dp 行高）。
+        SpMenuPanel(expanded = expanded, onDismiss = { expanded = false }, width = 218.dp) {
             if (kinds and WebDwgShellActivity.KIND_ACEX != 0) {
                 CacheMenuRow(
                     WebDwgShellActivity.KIND_ACEX, "极速缓存",
@@ -1804,35 +1785,12 @@ private fun CacheMenuRow(
     onPick: (Int) -> Unit
 ) {
     val active = kind == activeKind
-    androidx.compose.material3.DropdownMenuItem(
-        text = {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    painterResource(iconRes),
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    label,
-                    fontSize = 13.5.sp,
-                    color = if (active) Palette.accent else Palette.text
-                )
-                if (active) {
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "✓",
-                        color = Palette.accent,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        },
+    // v1.2.08：行样式收敛到 SpMenuRow（48dp 行高 / 行内圆角 12 / 20dp 图标 / 14sp）。
+    SpMenuRow(
+        label = label,
+        iconRes = iconRes,
+        iconTint = tint,
+        active = active,
         onClick = { onPick(kind) }
     )
 }

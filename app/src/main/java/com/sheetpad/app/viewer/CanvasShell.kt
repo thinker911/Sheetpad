@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -139,34 +137,12 @@ fun CanvasShell(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            DropdownMenu(
-                                expanded = menuOpen,
-                                onDismissRequest = { menuOpen = false },
-                                modifier = Modifier
-                                    .width(168.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFA10161B))
-                                    .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(12.dp))
-                            ) {
+                            // v1.2.08：与 CAD 顶栏、PDF 页统一成「图标 + 文字」下拉面板。
+                            SpMenuPanel(expanded = menuOpen, onDismiss = { menuOpen = false }) {
                                 actions.forEach { action ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                action.label,
-                                                fontSize = 13.5.sp,
-                                                color = if (action.enabled) Palette.text else Palette.sub
-                                            )
-                                        },
-                                        leadingIcon = action.iconRes?.let { res ->
-                                            {
-                                                Icon(
-                                                    painterResource(res),
-                                                    contentDescription = null,
-                                                    tint = if (action.enabled) Palette.accent else Palette.sub,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        },
+                                    SpMenuRow(
+                                        label = action.label,
+                                        iconRes = action.iconRes,
                                         enabled = action.enabled,
                                         onClick = {
                                             menuOpen = false
