@@ -249,6 +249,7 @@ class WebDwgShellActivity : ComponentActivity() {
     private var error by mutableStateOf<String?>(null)
     private var panel by mutableIntStateOf(0)
     private var measure by mutableStateOf(false)
+    private var measureMode by mutableStateOf("distance")
     private var note by mutableStateOf<String?>(null)
     private var layers by mutableStateOf<List<CadLayer>>(emptyList())
     private var layerCurrent by mutableStateOf("")
@@ -296,6 +297,12 @@ class WebDwgShellActivity : ComponentActivity() {
                         lastLog = logs.lastOrNull().orEmpty(),
                         panel = panel,
                         measure = measure,
+                        measureMode = measureMode,
+                        onMeasureMode = { mode ->
+                            measureMode = mode
+                            measure = true
+                            evalString("window.Sheetpad?.startMeasure?.(${JSONObject.quote(mode)})")
+                        },
                         note = note,
                         layers = layers,
                         layerCurrent = layerCurrent,
@@ -315,7 +322,7 @@ class WebDwgShellActivity : ComponentActivity() {
                                 val next = !measure
                                 measure = next
                                 evalString(
-                                    if (next) "window.Sheetpad?.startMeasure?.()"
+                                    if (next) "window.Sheetpad?.startMeasure?.(${JSONObject.quote(measureMode)})"
                                     else "window.Sheetpad?.clearMeasure?.()"
                                 )
                             }
@@ -1048,6 +1055,8 @@ private fun WebDwgShellOverlay(
     lastLog: String,
     panel: Int,
     measure: Boolean,
+    measureMode: String,
+    onMeasureMode: (String) -> Unit,
     note: String?,
     layers: List<CadLayer>,
     layerCurrent: String,
@@ -1343,6 +1352,8 @@ private fun WebDwgShellOverlay(
                 measure = measure,
                 // Web 内核不向原生层暴露测量点数；null 表示数量未知，而不是 0。
                 measureCount = null,
+                measureMode = measureMode,
+                onMeasureMode = onMeasureMode,
                 panel = panel,
                 onLayer = onPanelLayer,
                 onMeasure = onPanelMeasure,
@@ -1788,6 +1799,8 @@ private fun BoxScope.CadTools(
     layerCount: Int,
     measure: Boolean,
     measureCount: Int?,
+    measureMode: String = "distance",
+    onMeasureMode: ((String) -> Unit)? = null,
     panel: Int,
     onLayer: () -> Unit,
     onMeasure: () -> Unit,
@@ -1803,6 +1816,27 @@ private fun BoxScope.CadTools(
     ) {
         if (measure) {
             MeasureHint(count = measureCount, onClear = onClearMeasure)
+            if (onMeasureMode != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xEB0F1618))
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    listOf("distance" to "距离", "continuous" to "连续", "area" to "面积").forEach { (mode, label) ->
+                        val selected = measureMode == mode
+                        Text(
+                            label,
+                            fontSize = 11.sp,
+                            color = if (selected) Palette.accent else Palette.sub,
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Palette.accentSoft else Color.Transparent)
+                                .clickable { onMeasureMode(mode) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
         }
         Row(
