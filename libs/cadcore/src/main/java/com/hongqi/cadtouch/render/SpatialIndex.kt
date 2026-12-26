@@ -87,6 +87,9 @@ class SpatialIndex(
 
     fun size(): Int = entities.size
 
+    /** Read-only view of bounds computed during index construction, aligned to entity indices. */
+    fun boundsSnapshot(): List<Bounds?> = entityBounds.asList()
+
     private inline fun forEachCell(b: Bounds, action: (Int) -> Unit) {
         val c0 = colOf(b.minX)
         val c1 = colOf(b.maxX)
