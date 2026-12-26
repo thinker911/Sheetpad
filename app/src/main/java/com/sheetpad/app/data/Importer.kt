@@ -51,11 +51,13 @@ class Importer(
         uris.forEachIndexed { index, uri ->
             val name = queryName(uri) ?: "未命名-${index + 1}"
             onProgress(index, uris.size, name)
-            val temp = File(context.cacheDir, "import-${System.nanoTime()}.part")
+            // 临时 part 直接落在图纸库目录，算出哈希后原地改名；
+            // 不再先写 cacheDir 再跨目录搬移，避免 rename 失败时再全量复制一遍。
+            val part = File(store.root, ".import-${System.nanoTime()}.part")
             try {
-                val sha = copyAndHash(uri, temp)
+                val sha = copyAndHash(uri, part)
                 val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-                val kind = FileKinds.of(ext) ?: if (looksArchive(temp)) FileKind.ZIP else null
+                val kind = FileKinds.of(ext) ?: if (looksArchive(part)) FileKind.ZIP else null
                 if (sha == null) {
                     failures += name
                 } else if (kind == null) {
@@ -67,9 +69,9 @@ class Importer(
                 } else {
                     val extSafe = ext.ifBlank { "dat" }
                     val target = store.fileOf(sha, extSafe)
-                    if (!temp.renameTo(target)) {
-                        temp.copyTo(target, overwrite = true)
-                        temp.delete()
+                    if (!part.renameTo(target)) {
+                        part.copyTo(target, overwrite = true)
+                        part.delete()
                     }
                     store.add(
                         LibraryFile(
@@ -90,7 +92,7 @@ class Importer(
             } catch (e: SecurityException) {
                 failures += "$name（没有读取权限）"
             } finally {
-                if (temp.exists()) temp.delete()
+                if (part.exists()) part.delete()
             }
             onProgress(index + 1, uris.size, name)
         }
@@ -103,21 +105,21 @@ class Importer(
      */
     suspend fun importOne(uri: Uri): LibraryFile? = withContext(Dispatchers.IO) {
         val name = queryName(uri) ?: "未命名"
-        val temp = File(context.cacheDir, "import-${System.nanoTime()}.part")
+        val part = File(store.root, ".import-${System.nanoTime()}.part")
         try {
-            val sha = copyAndHash(uri, temp) ?: return@withContext null
+            val sha = copyAndHash(uri, part) ?: return@withContext null
             val extRaw = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
             // 外部"用阅图打开"进来的也守同一道门：不是图纸/PDF/压缩包就不收
-            if (FileKinds.of(extRaw) == null && !looksArchive(temp)) return@withContext null
+            if (FileKinds.of(extRaw) == null && !looksArchive(part)) return@withContext null
             store.list().firstOrNull { it.sha == sha }?.let {
-                temp.delete()
+                part.delete()
                 return@withContext it
             }
             val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT).ifBlank { "dat" }
             val target = store.fileOf(sha, ext)
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
+            if (!part.renameTo(target)) {
+                part.copyTo(target, overwrite = true)
+                part.delete()
             }
             val item = LibraryFile(
                 sha = sha,
@@ -132,7 +134,7 @@ class Importer(
         } catch (e: Throwable) {
             null
         } finally {
-            if (temp.exists()) temp.delete()
+            if (part.exists()) part.delete()
         }
     }
 
@@ -161,12 +163,13 @@ class Importer(
     }
 
     /** 边拷边算 sha，顺便把大小落到实处；读不到内容返回 null */
-    private fun copyAndHash(uri: Uri, temp: File): String? {
+    private fun copyAndHash(uri: Uri, part: File): String? {
         val input = context.contentResolver.openInputStream(uri) ?: return null
         input.use { source ->
-            temp.outputStream().use { out ->
+            part.outputStream().use { out ->
                 val digest = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(1 shl 16)
+                // 512KiB 缓冲：减少跨应用流 + 哈希 + 写盘的系统调用次数
+                val buffer = ByteArray(1 shl 19)
                 while (true) {
                     val read = source.read(buffer)
                     if (read <= 0) break
