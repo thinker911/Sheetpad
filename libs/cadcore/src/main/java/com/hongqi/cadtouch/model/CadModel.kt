@@ -489,6 +489,19 @@ class CadDocument(
         return result
     }
 
+    /** 使用空间索引已经计算好的逐图元包围盒，避免 fit-to-view 再调用 Geo.boundsOf。 */
+    fun fitBoundsFrom(entityBounds: List<Bounds?>): Bounds? {
+        val focus = focusBoundsFrom(entityBounds)
+        if (focus != null) return focus
+        val dense = robustContentBoundsFrom(entityBounds) ?: return null
+        val full = contentBoundsFrom(entityBounds) ?: return dense
+        val dw = max(dense.maxX - dense.minX, 1e-9)
+        val dh = max(dense.maxY - dense.minY, 1e-9)
+        val fw = full.maxX - full.minX
+        val fh = full.maxY - full.minY
+        return if (fw <= dw * 3.0 && fh <= dh * 3.0) full else dense
+    }
+
     private fun calculateFitBounds(): Bounds? {
         val focus = focusBounds()
         if (focus != null) return focus
@@ -518,12 +531,15 @@ class CadDocument(
      * 用两份真实图纸（39MB 保利 / 20MB 首开）和合成用例验证过：分别得到
      * 17,056×18,433 与 14,282×18,427；远处 x≈650 万那一簇和跨 1800 万的垃圾块都被排除。
      */
-    fun focusBounds(): Bounds? {
+    fun focusBounds(): Bounds? = focusBoundsFrom(null)
+
+    private fun focusBoundsFrom(precomputed: List<Bounds?>?): Bounds? {
         val all = ArrayList<Bounds>(entities.size)
         val keep = layoutMask
-        for ((i, e) in entities.withIndex()) {
+        for (i in entities.indices) {
             if (keep != null && !keep.getOrElse(i) { false }) continue
-            val b = Geo.boundsOf(e) ?: continue
+            val b = precomputed?.getOrNull(i) ?: if (precomputed == null) Geo.boundsOf(entities[i]) else null
+            if (b == null) continue
             if (!b.minX.isFinite() || !b.minY.isFinite() || !b.maxX.isFinite() || !b.maxY.isFinite()) continue
             all.add(b)
         }
@@ -596,13 +612,15 @@ class CadDocument(
     private fun spanOf(b: Bounds): Double =
         kotlin.math.hypot(b.maxX - b.minX, b.maxY - b.minY)
 
-    fun contentBounds(): Bounds? {
+    fun contentBounds(): Bounds? = contentBoundsFrom(null)
+
+    private fun contentBoundsFrom(precomputed: List<Bounds?>?): Bounds? {
         var b: Bounds? = null
         val keep = layoutMask
-        for ((i, e) in entities.withIndex()) {
+        for (i in entities.indices) {
             if (keep != null && !keep.getOrElse(i) { false }) continue
-            val eb = Geo.boundsOf(e) ?: continue
-            b = b?.union(eb) ?: eb
+            val eb = precomputed?.getOrNull(i) ?: if (precomputed == null) Geo.boundsOf(entities[i]) else null
+            b = b?.union(eb ?: continue) ?: eb
         }
         return b
     }
@@ -616,13 +634,15 @@ class CadDocument(
      * 取第 90 百分位离散半径 R，只保留 2R 以内的实体再求并集；
      * 若筛掉太多（保留不足 60%），说明就是拼排的多图框，退回全体包围盒。
      */
-    fun robustContentBounds(): Bounds? {
+    fun robustContentBounds(): Bounds? = robustContentBoundsFrom(null)
+
+    private fun robustContentBoundsFrom(precomputed: List<Bounds?>?): Bounds? {
         val all = ArrayList<Bounds>(entities.size)
         val keep = layoutMask
-        for ((i, e) in entities.withIndex()) {
+        for (i in entities.indices) {
             if (keep != null && !keep.getOrElse(i) { false }) continue
-            val b = Geo.boundsOf(e) ?: continue
-            all.add(b)
+            val b = precomputed?.getOrNull(i) ?: if (precomputed == null) Geo.boundsOf(entities[i]) else null
+            if (b != null) all.add(b)
         }
         if (all.isEmpty()) return null
         if (all.size <= 8) return all.reduce { a, b -> a.union(b) }
