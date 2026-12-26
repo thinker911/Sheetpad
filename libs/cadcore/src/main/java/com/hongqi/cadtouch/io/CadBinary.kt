@@ -127,7 +127,7 @@ object CadBinary {
                 val name = input.readString()
 
                 val layers = LinkedHashMap<String, CadLayer>()
-                repeat(input.readInt()) {
+                repeat(input.readCount("图层数", 100_000)) {
                     val n = input.readString() ?: "0"
                     layers[n] = CadLayer(
                         name = n,
@@ -154,7 +154,11 @@ object CadBinary {
                     val layoutName = input.readString() ?: "模型空间"
                     val isModel = input.readBoolean()
                     val count = input.readInt()
-                    val indices = if (count >= 0) IntArray(count) { input.readInt() } else null
+                    val indices = when {
+                        count == -1 -> null
+                        count in 0..10_000_000 -> IntArray(count) { input.readInt() }
+                        else -> throw IOException("布局图元索引数异常：$count")
+                    }
                     layouts.add(CadLayout(layoutName, isModel, indices))
                 }
 
