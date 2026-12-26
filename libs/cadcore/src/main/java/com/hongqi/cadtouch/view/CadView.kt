@@ -1474,8 +1474,14 @@ class CadView @JvmOverloads constructor(
             if (applyLayoutMask && !allowed(d, e)) return@forEachIn
             if (e is InsertEntity) {
                 val visual = visualOf(d, e.blockName) ?: return@forEachIn
+                // Object snapping must not synchronously build a large block index on the UI thread.
+                // The draw path owns the same background build; retry snapping on the next pointer move.
+                val blockIndex = visual.idx ?: run {
+                    requestBlockIndex(d, visual, e.blockName.uppercase())
+                    return@forEachIn
+                }
                 collectSnap(
-                    d, visual.index(), visual.block.entities, toWorld.compose(e.matrix),
+                    d, blockIndex, visual.block.entities, toWorld.compose(e.matrix),
                     world, tolWorld, acc, depth + 1, false
                 )
                 return@forEachIn
