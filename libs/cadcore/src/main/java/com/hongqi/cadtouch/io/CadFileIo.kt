@@ -128,6 +128,7 @@ class CadFileIo {
                 File(conversionCacheDir, "$cacheKey.dxf").takeIf { it.isFile && it.length() > 0L }
             } else null
             val cacheHit = cachedDxf != null
+            if (cacheHit) cachedDxf?.setLastModified(System.currentTimeMillis())
             val dxfFile = cachedDxf ?: try {
                 File.createTempFile("converted_", ".dxf")
             } catch (t: Throwable) {
@@ -186,7 +187,13 @@ class CadFileIo {
             val repaired = repairSplitUtf8(dxfFile) ?: dxfFile
             val reader = DxfReader().also { it.onProgress = onProgress }
             val parseStartedAt = System.currentTimeMillis()
-            val doc = reader.readFile(repaired)
+            val doc = try {
+                reader.readFile(repaired)
+            } catch (t: Throwable) {
+                // 损坏的缓存不能反复命中；下次打开时会重新执行 DWG 转换。
+                if (cacheHit) dxfFile.delete()
+                throw t
+            }
             val parseMs = System.currentTimeMillis() - parseStartedAt
             doc.sourceFormat = "DWG"
             doc.sourceName = displayName
@@ -206,6 +213,7 @@ class CadFileIo {
             if (repaired !== dxfFile) repaired.delete()
             // 转出来了却一个图形都没有 = 打开必然一片空白，与其让用户对着白屏发呆，不如说清楚
             if (doc.entities.isEmpty()) {
+                if (cacheHit) dxfFile.delete()
                 throw IOException(
                     "「$displayName」转成 DXF 了（${dxfKb} KB，转换码 $code），但一个图形都没解析出来。\n" +
                         "常见原因：图纸加了密码、只有外部参照（XREF）、或版本格式太特殊。\n" +
