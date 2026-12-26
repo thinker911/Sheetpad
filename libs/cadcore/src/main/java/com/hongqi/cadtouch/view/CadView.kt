@@ -249,15 +249,21 @@ class CadView @JvmOverloads constructor(
 
     private var spatial: SpatialIndex? = null
     private var spatialFor: CadDocument? = null
-    private var spatialRevision = -1
+    private var spatialRevision = Long.MIN_VALUE
     private var pendingSpatialFor: CadDocument? = null
-    private var pendingSpatialRevision = -1
+    private var pendingSpatialRevision = Long.MIN_VALUE
+    private var spatialEpoch = 0L
 
-    /** 索引版本号取自 EntityList.revision，任何增删替换都会自动触发重建。 */
+    // 二进制缓存反序列化会得到普通 ArrayList；没有 EntityList.revision 时也必须能建索引。
+    // epoch 在换文档/显式失效时递增，覆盖普通列表及布局切换。
+    private fun currentSpatialRevision(d: CadDocument): Long =
+        (((d.entities as? EntityList)?.revision?.toLong() ?: 0L) shl 32) xor
+            (spatialEpoch and 0xFFFF_FFFFL)
+
     private fun indexOf(d: CadDocument): SpatialIndex {
-        val rev = (d.entities as? EntityList)?.revision ?: -1
+        val rev = currentSpatialRevision(d)
         val cur = spatial
-        if (cur != null && spatialFor === d && spatialRevision == rev && rev >= 0) return cur
+        if (cur != null && spatialFor === d && spatialRevision == rev) return cur
         val built = SpatialIndex(d.entities, d.contentBounds())
         spatial = built
         spatialFor = d
@@ -270,7 +276,7 @@ class CadView @JvmOverloads constructor(
      * 构建期间回退为完整顺序绘制，宁可暂时慢一点，也不因索引未就绪漏画图元。
      */
     private fun requestSpatialIndex(d: CadDocument) {
-        val rev = (d.entities as? EntityList)?.revision ?: return
+        val rev = currentSpatialRevision(d)
         val current = spatial
         if (current != null && spatialFor === d && spatialRevision == rev) return
         if (pendingSpatialFor === d && pendingSpatialRevision == rev) return
@@ -284,9 +290,9 @@ class CadView @JvmOverloads constructor(
             post {
                 if (pendingSpatialFor === d && pendingSpatialRevision == rev) {
                     pendingSpatialFor = null
-                    pendingSpatialRevision = -1
+                    pendingSpatialRevision = Long.MIN_VALUE
                 }
-                val latestRev = (d.entities as? EntityList)?.revision ?: -1
+                val latestRev = currentSpatialRevision(d)
                 if (built != null && doc === d && latestRev == rev) {
                     spatial = built
                     spatialFor = d
@@ -300,7 +306,7 @@ class CadView @JvmOverloads constructor(
     }
 
     private fun drawingIndexOf(d: CadDocument): SpatialIndex? {
-        val rev = (d.entities as? EntityList)?.revision ?: -1
+        val rev = currentSpatialRevision(d)
         val current = spatial
         if (current != null && spatialFor === d && spatialRevision == rev) return current
         requestSpatialIndex(d)
@@ -311,7 +317,7 @@ class CadView @JvmOverloads constructor(
     fun invalidateIndex() {
         spatial = null
         spatialFor = null
-        spatialRevision = -1
+        spatialRevision = Long.MIN_VALUE
         pendingSpatialFor = null
         pendingSpatialRevision = -1
         doc?.let(::requestSpatialIndex)
