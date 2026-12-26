@@ -169,6 +169,11 @@ class CadView @JvmOverloads constructor(
         color = Color.parseColor("#00E5FF")
         textSize = 34f
     }
+    private val indexStatusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#B0BEC5")
+        textSize = 16f * resources.displayMetrics.scaledDensity
+        textAlign = Paint.Align.CENTER
+    }
 
     private val touchSlop = 12f
     private var lastX = 0f
@@ -579,12 +584,18 @@ class CadView @JvmOverloads constructor(
             canvas.save()
             canvas.translate(offsetX, offsetY)
             canvas.scale(scale.toFloat(), -scale.toFloat())
-            drawTopLevel(canvas, d)
-            drawDraft(canvas)
-            drawOpPreview(canvas)
+            val indexed = drawTopLevel(canvas, d)
+            if (indexed) {
+                drawDraft(canvas)
+                drawOpPreview(canvas)
+            }
             canvas.restore()
-            drawTexts(canvas)
-            drawSelectionOverlay(canvas)
+            if (indexed) {
+                drawTexts(canvas)
+                drawSelectionOverlay(canvas)
+            } else {
+                canvas.drawText("正在准备图纸索引…", width / 2f, height / 2f, indexStatusPaint)
+            }
         }
 
         drawMeasure(canvas)
@@ -879,11 +890,14 @@ class CadView @JvmOverloads constructor(
     }
 
     /** 顶层：模型空间 / 纸面布局的图元 */
-    private fun drawTopLevel(canvas: Canvas, d: CadDocument) {
+    private fun drawTopLevel(canvas: Canvas, d: CadDocument): Boolean {
+        // 索引未完成时不在 UI 线程全量遍历并生成所有路径；索引完成后一次绘制完整视口。
+        val index = drawingIndexOf(d) ?: return false
         drawGroup(
-            canvas, d, d.entities, drawingIndexOf(d), renderer, renderer.origin,
+            canvas, d, d.entities, index, renderer, renderer.origin,
             Affine.IDENTITY, worldViewBounds(), applyLayoutMask = true, depth = 0, clipWorld = null
         )
+        return true
     }
 
     /** 块参照：按矩阵进入块内空间，整块都在视野里就顺序画，否则走块内索引剔除 */
@@ -1287,7 +1301,8 @@ class CadView @JvmOverloads constructor(
         val d = doc ?: return null
         val tol = 16.0 / scale
         val acc = SnapAcc(null, tol)
-        collectSnap(d, indexOf(d), d.entities, Affine.IDENTITY, world, tol, acc, 0, true)
+        val index = drawingIndexOf(d) ?: return null
+        collectSnap(d, index, d.entities, Affine.IDENTITY, world, tol, acc, 0, true)
         return acc.best
     }
 
