@@ -17,7 +17,7 @@ import com.hongqi.cadtouch.model.ViewportEntity
 /**
  * 图元路径构建与缓存。
  * 路径坐标以 (origin) 为原点，避免大坐标（如大地坐标 3000000+）在 float 上丢精度。
- * 缓存基于对象身份（IdentityHashMap）：图元不可变，身份稳定，编辑后新对象自然失效。
+ * 缓存基于对象身份：图元不可变，身份稳定，编辑后新对象自然失效。
  */
 class CadRenderer {
 
@@ -59,7 +59,7 @@ class CadRenderer {
     }
 
     fun invalidate() {
-        cache.clear()
+        cache.evictAll()
     }
 
     fun pathFor(e: CadEntity): Path? {
