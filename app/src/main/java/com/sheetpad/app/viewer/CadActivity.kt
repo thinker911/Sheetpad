@@ -79,7 +79,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.hongqi.cadtouch.export.PdfExporter
 import com.hongqi.cadtouch.io.CadFileIo
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadLayer
@@ -87,13 +86,11 @@ import com.hongqi.cadtouch.view.CadView
 import com.sheetpad.app.R
 import com.sheetpad.app.data.DerivedCache
 import com.sheetpad.app.data.ViewerPrefs
-import com.sheetpad.app.pdf.PdfActions
 import com.sheetpad.app.ui.MessagePill
 import com.sheetpad.app.ui.Palette
 import com.sheetpad.app.ui.SheetpadTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -1411,14 +1408,12 @@ private fun briefLoadingText(status: String?): String? {
 @Composable
 private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val cache = remember { DerivedCache(context) }
 
     var doc by remember { mutableStateOf<CadDocument?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("正在打开…") }
     var progress by remember { mutableStateOf<Float?>(null) }
-    var exporting by remember { mutableStateOf(false) }
     var cadView by remember { mutableStateOf<CadView?>(null) }
     var panel by remember { mutableStateOf(0) }          // 0 收起 / 1 图层 / 2 布局
     var measure by remember { mutableStateOf(false) }
@@ -1533,32 +1528,6 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
         onBack = onBack,
         progress = if (doc == null && error == null) progress else null,
         progressLabel = if (doc == null && error == null) status else null,
-        actions = listOf(
-            ViewerAction(
-                label = "导出整页 PDF",
-                iconRes = R.drawable.ic_file_pdf,
-                enabled = doc != null && !exporting
-            ) {
-                val current = doc ?: return@ViewerAction
-                exporting = true
-                scope.launch {
-                    val outcome = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                            val base = name.substringBeforeLast('.', name)
-                            val out = File(dir, "$base-${System.currentTimeMillis() % 100000}.pdf")
-                            out.outputStream().use { stream -> PdfExporter.export(context, current, stream) }
-                            out
-                        }
-                    }
-                    exporting = false
-                    outcome.onSuccess { file ->
-                        val shared = PdfActions.shareFile(context, file, name.substringBeforeLast('.', name))
-                        note = if (shared) "已生成 PDF，选择要分享到哪里" else "已生成 PDF：${file.name}"
-                    }.onFailure { note = "导出失败：${it.message ?: it.javaClass.simpleName}" }
-                }
-            }
-        ),
         onSwitchEngine = if (name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)) {
             {
                 ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
