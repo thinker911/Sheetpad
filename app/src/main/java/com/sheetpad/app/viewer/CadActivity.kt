@@ -1341,7 +1341,8 @@ private fun WebDwgShellOverlay(
             CadTools(
                 layerCount = layers.size,
                 measure = measure,
-                measureCount = 0,
+                // Web 内核不向原生层暴露测量点数；null 表示数量未知，而不是 0。
+                measureCount = null,
                 panel = panel,
                 onLayer = onPanelLayer,
                 onMeasure = onPanelMeasure,
@@ -1786,7 +1787,7 @@ private fun CacheMenuRow(
 private fun BoxScope.CadTools(
     layerCount: Int,
     measure: Boolean,
-    measureCount: Int,
+    measureCount: Int?,
     panel: Int,
     onLayer: () -> Unit,
     onMeasure: () -> Unit,
@@ -1846,7 +1847,7 @@ private fun ToolCell(iconRes: Int, label: String, selected: Boolean, onClick: ()
 
 /** 测量态下的一条细提示 + 清空 */
 @Composable
-private fun MeasureHint(count: Int, onClear: () -> Unit) {
+private fun MeasureHint(count: Int?, onClear: () -> Unit) {
     Row(
         Modifier
             .clip(RoundedCornerShape(18.dp))
@@ -1856,7 +1857,11 @@ private fun MeasureHint(count: Int, onClear: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            if (count == 0) "点取两点测距，继续点测面积" else "已测 $count 个点",
+            when {
+                count == null -> "测量中 · 点选图纸测量"
+                count == 0 -> "点取两点测距，继续点测面积"
+                else -> "已测 $count 个点"
+            },
             fontSize = 11.sp,
             color = Palette.sub
         )
@@ -1865,10 +1870,11 @@ private fun MeasureHint(count: Int, onClear: () -> Unit) {
             "清空",
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
-            color = if (count > 0) Palette.accent else Palette.sub,
+            color = if (count == null || count > 0) Palette.accent else Palette.sub,
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = count > 0, onClick = onClear)
+                // Web 测量点数未知时仍允许清空，避免只能关闭测量模式才能清除。
+                .clickable(enabled = count == null || count > 0, onClick = onClear)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
