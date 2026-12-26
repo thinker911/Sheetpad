@@ -579,7 +579,6 @@ class CadView @JvmOverloads constructor(
         if (d != null) {
             ensureJunkSpan(d)
             textBuffer.clear()
-            textCells.clear()
             canvas.save()
             canvas.translate(offsetX, offsetY)
             canvas.scale(scale.toFloat(), -scale.toFloat())
@@ -728,7 +727,6 @@ class CadView @JvmOverloads constructor(
      * 用户看到的是"表格里有字框却没字"。改成按屏幕 4px 网格去重：
      * 同一格里挤着的多条文字本来也读不出来，只留第一条。
      */
-    private val textCells = HashSet<Long>(8192)
 
     /** 模型空间子集：布局页把模型按视口比例投影进图纸时用 */
     private var modelList: List<CadEntity>? = null
@@ -855,16 +853,7 @@ class CadView @JvmOverloads constructor(
                     // 真的要防的是 NaN / 无穷，不是"字大"。
                     if (sizePx > 0f && sizePx.isFinite() && sizePx <= 200000f) {
                         val wp = toWorld.apply(e.position)
-                        val cellX = (worldToScreenX(wp.x) / 4f).toInt()
-                        val cellY = (worldToScreenY(wp.y) / 4f).toInt()
-                        val sizeBucket = (sizePx * 0.5f).toInt()
-                        // v1.0.31：去重键带上文本内容。原来只按 4px 像素格 + 字号桶去重，
-                        // 说明文字密排时相邻两行只差 3px，第二行直接被当成重复丢了——
-                        // 用户看到的"缺行、串行"。内容不同就不算重复。
-                        val cellKey = (cellX.toLong() shl 40) xor
-                            ((cellY.toLong() and 0xFFFFF) shl 20) xor sizeBucket.toLong() xor
-                            (e.text.hashCode().toLong() shl 4)
-                        if (!textCells.add(cellKey)) return
+                        // 不按屏幕像素格去重：同位置的重复标注也可能是源图纸中的独立实体。
                         textBuffer.add(
                             TextDraw(
                                 e, wp.x, wp.y,
