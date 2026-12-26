@@ -144,6 +144,26 @@ class CadView @JvmOverloads constructor(
      */
     private val fontResolver = CadFontResolver(context)
 
+    // STYLE 名称与 Typeface 在同一份只读文档中稳定；避免每帧、每个文字实体
+    // 都重复 uppercase、查 STYLE 表并进入字体解析器。文档切换时清空，限制最多 128 种。
+    private var textTypefaceDocument: CadDocument? = null
+    private val textTypefaceCache = object : LinkedHashMap<String, android.graphics.Typeface>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, android.graphics.Typeface>
+        ): Boolean = size > 128
+    }
+
+    private fun textTypeface(d: CadDocument, styleName: String): android.graphics.Typeface {
+        if (textTypefaceDocument !== d) {
+            textTypefaceCache.clear()
+            textTypefaceDocument = d
+        }
+        val key = styleName.uppercase(Locale.ROOT)
+        return textTypefaceCache[key] ?: fontResolver.resolve(d.textStyles[key]).also {
+            textTypefaceCache[key] = it
+        }
+    }
+
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
@@ -960,7 +980,7 @@ class CadView @JvmOverloads constructor(
                                 // MTEXT 参考矩形宽度换算成屏幕像素：有宽度就按它折行
                                 (e.boxWidth * abs(toWorld.scaleX) * scale).toFloat(),
                                 e.lineSpacing.toFloat().coerceIn(0.7f, 2.2f),
-                                fontResolver.resolve(d.textStyles[e.styleName.uppercase(Locale.ROOT)])
+                                textTypeface(d, e.styleName)
                             )
                         )
                     }
