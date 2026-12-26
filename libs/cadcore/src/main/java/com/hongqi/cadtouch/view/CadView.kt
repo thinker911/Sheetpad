@@ -952,16 +952,8 @@ class CadView @JvmOverloads constructor(
         val k = vp.viewScale
         if (k <= 0 || !k.isFinite()) return
         val subset = modelSubset(d) ?: return
-        // 视口的 rotationRad 是视图扭转角；模型坐标映射到纸面时取反向旋转。
-        // 先围绕 viewCenter 旋转/缩放，再平移，使 viewCenter 精确落在视口中心。
-        val angle = -vp.rotationRad
-        val cs = kotlin.math.cos(angle) * k
-        val sn = kotlin.math.sin(angle) * k
-        val toWorld = Affine(
-            cs, sn, -sn, cs,
-            vp.center.x - cs * vp.viewCenter.x + sn * vp.viewCenter.y,
-            vp.center.y - sn * vp.viewCenter.x - cs * vp.viewCenter.y
-        )
+        // 统一由 ViewportEntity 处理 WCS 目标点、DCS 中心和扭转角，避免远离原点时错位。
+        val toWorld = vp.modelToPaperTransform()
         val clip = vp.boundsBox()
         drawGroup(
             canvas, d, subset.first, subset.second, renderer, renderer.origin,
