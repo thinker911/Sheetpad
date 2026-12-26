@@ -1118,18 +1118,19 @@ class CadView @JvmOverloads constructor(
                 canvas.save()
                 canvas.rotate(-t.rotDeg, bx, by)
             }
+            val scaleTextWidth = abs(t.widthFactor - 1f) > 0.01f
+            if (scaleTextWidth) {
+                // 只缩放 X 轴，缩放中心的 Y 坐标不影响结果；整段文字共用一次画布变换，
+                // 避免每一行都 save/scale/restore。
+                canvas.save()
+                canvas.scale(t.widthFactor, 1f, bx, by)
+            }
             for ((i, line) in lines.withIndex()) {
                 if (line.isEmpty()) continue
                 val ly = by + i * lineStep / k
-                if (abs(t.widthFactor - 1f) > 0.01f) {
-                    canvas.save()
-                    canvas.scale(t.widthFactor, 1f, bx, ly)
-                    canvas.drawText(line, bx, ly, textPaint)
-                    canvas.restore()
-                } else {
-                    canvas.drawText(line, bx, ly, textPaint)
-                }
+                canvas.drawText(line, bx, ly, textPaint)
             }
+            if (scaleTextWidth) canvas.restore()
             if (rotated) canvas.restore()
             if (k > 1f) canvas.restore()
             if (clip != null) canvas.restore()
