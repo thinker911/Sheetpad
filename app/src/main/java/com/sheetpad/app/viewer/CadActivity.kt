@@ -2321,7 +2321,8 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
             CadTools(
                 layerCount = layers.size,
                 measure = measure,
-                measureCount = 0,
+                // Web 内核不暴露测量点数，未知状态不能伪装成 0。
+                measureCount = null,
                 measureMode = measureMode,
                 onMeasureMode = { mode ->
                     measureMode = mode
