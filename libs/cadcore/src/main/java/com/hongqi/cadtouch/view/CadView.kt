@@ -263,7 +263,9 @@ class CadView @JvmOverloads constructor(
         val rev = currentSpatialRevision(d)
         val cur = spatial
         if (cur != null && spatialFor === d && spatialRevision == rev) return cur
-        val built = SpatialIndex(d.entities, d.contentBounds())
+        // SpatialIndex already computes the union while caching per-entity bounds.
+        // Passing contentBounds() here would scan every entity twice on this synchronous fallback path.
+        val built = SpatialIndex(d.entities, null)
         spatial = built
         spatialFor = d
         spatialRevision = rev
