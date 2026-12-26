@@ -101,6 +101,22 @@ class RobustBoundsTest {
     }
 
     @Test
+    fun fitBoundsCacheInvalidatesWhenTrackedEntitiesChange() {
+        val doc = CadDocument()
+        doc.entities.add(line(0.0, 0.0, len = 10.0))
+        doc.entities.add(line(20.0, 20.0, len = 10.0))
+
+        val before = requireNotNull(doc.fitBounds())
+        assertEquals(30.0, before.maxX, 0.001)
+
+        // EntityList 的 revision 必须让缓存失效，新的图元不能被旧包围盒漏掉。
+        doc.entities.add(line(100.0, 100.0, len = 10.0))
+        val after = requireNotNull(doc.fitBounds())
+        assertEquals(110.0, after.maxX, 0.001)
+        assertEquals(110.0, after.maxY, 0.001)
+    }
+
+    @Test
     fun emptyDocumentHasNoFocusBounds() {
         assertEquals(null, CadDocument().focusBounds())
     }
