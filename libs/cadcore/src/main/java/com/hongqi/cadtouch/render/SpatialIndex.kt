@@ -78,12 +78,10 @@ class SpatialIndex(
             val b = entityBounds[i] ?: continue
             forEachCell(b) { c -> order[cursor[c]++] = i }
         }
-        // 同一格内保证按下标升序，pick 的"最上层优先"依赖这一点
-        for (c in 0 until cols * rows) {
-            val from = offsets[c]
-            val to = offsets[c + 1]
-            if (to - from > 1) order.sort(from, to)
-        }
+        // order 按实体下标 i 从小到大填充；每个格子的 cursor 只向前递增，
+        // 因此同一格内天然保持原始下标升序，无需再逐格排序。
+        // 旧实现对最多 256×256 个格子分别调用 sort，实体越多、网格越密，
+        // 这段重复排序越容易拉长首帧前的索引构建时间。
         stamp = IntArray(n)
     }
 
