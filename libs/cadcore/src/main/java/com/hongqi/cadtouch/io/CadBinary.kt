@@ -163,7 +163,7 @@ object CadBinary {
                 }
 
                 val rawBlocks = LinkedHashMap<String, List<CadEntity>>()
-                repeat(input.readInt().coerceAtLeast(0)) {
+                repeat(input.readCount("块定义数", 1_000_000)) {
                     val blockName = input.readString() ?: ""
                     val n = input.readCount("块图元数")
                     val list = ArrayList<CadEntity>(n)
@@ -330,7 +330,7 @@ object CadBinary {
             T_POINT -> PointEntity(layer, readPoint(), color, handle)
             T_POLYLINE -> {
                 val closed = readBoolean()
-                val n = readInt().coerceAtLeast(0)
+                val n = readCount("多段线顶点数")
                 val pts = ArrayList<Point2>(n)
                 repeat(n) { pts.add(readPoint()) }
                 PolylineEntity(layer, pts, closed, color, handle)
