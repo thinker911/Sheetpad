@@ -1,0 +1,50 @@
+name: Android Release 1.2.20
+
+on:
+  push:
+    branches:
+      - release/1.2.20
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+        with:
+          ref: release/1.2.20
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build release APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Verify APK output
+        run: |
+          test -s app/build/outputs/apk/release/app-release.apk
+          cp app/build/outputs/apk/release/app-release.apk Sheetpad-Android-1.2.20.apk
+          sha256sum Sheetpad-Android-1.2.20.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.2.20
+          target_commitish: release/1.2.20
+          name: v1.2.20
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: Sheetpad-Android-1.2.20.apk
