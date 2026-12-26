@@ -1663,6 +1663,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     onPick = { layoutName ->
                         activeLayout = layoutName
                         measure = false
+                        cadView?.setMode(CadView.Mode.PAN)
                         cadView?.clearMeasure()
                         cadView?.setActiveLayout(layoutName)
                         panel = 0
