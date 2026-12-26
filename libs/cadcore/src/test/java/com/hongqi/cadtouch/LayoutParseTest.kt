@@ -104,6 +104,54 @@ class LayoutParseTest {
         assertEquals(58.8, mappedNext.y, 1e-9)
     }
 
+
+    @Test
+    fun viewportParserPreservesWcsTargetAndDcsCenter() {
+        val dxf = """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            VIEWPORT
+            8
+            0
+            10
+            50
+            20
+            60
+            40
+            10
+            41
+            20
+            69
+            2
+            12
+            5
+            22
+            7
+            45
+            50
+            51
+            90
+            17
+            1000
+            27
+            2000
+            0
+            ENDSEC
+            0
+            EOF
+        """.trimIndent()
+        val viewport = DxfReader().readText(dxf, "viewport.dxf")
+            .entities.filterIsInstance<ViewportEntity>().single()
+        assertEquals(1000.0, viewport.viewTarget.x, 1e-9)
+        assertEquals(2000.0, viewport.viewTarget.y, 1e-9)
+        assertEquals(5.0, viewport.viewCenter.x, 1e-9)
+        assertEquals(7.0, viewport.viewCenter.y, 1e-9)
+        assertEquals(Math.PI / 2.0, viewport.rotationRad, 1e-9)
+    }
+
     @Test
     fun paperSpaceGoesToNamedLayout() {
         val doc = DxfReader().readText(dxf, "layout.dxf")
