@@ -724,6 +724,7 @@ class CadView @JvmOverloads constructor(
     private class BlockVisual(val block: CadBlock, val renderer: CadRenderer, val origin: Point2) {
         @Volatile var idx: SpatialIndex? = null
         @Volatile var building: Boolean = false
+        @Volatile var failed: Boolean = false
     }
 
     /**
@@ -731,9 +732,9 @@ class CadView @JvmOverloads constructor(
      * 构建使用 UI 线程复制的实体快照；未就绪时仍完整遍历块实体，索引完成后请求重绘。
      */
     private fun requestBlockIndex(d: CadDocument, visual: BlockVisual, key: String) {
-        if (visual.idx != null || visual.building) return
+        if (visual.idx != null || visual.building || visual.failed) return
         synchronized(visual) {
-            if (visual.idx != null || visual.building) return
+            if (visual.idx != null || visual.building || visual.failed) return
             visual.building = true
         }
         val snapshot = ArrayList(visual.block.entities)
@@ -742,12 +743,14 @@ class CadView @JvmOverloads constructor(
             post {
                 visual.building = false
                 val current = d.blocks[key]
-                if (doc === d && current === visual.block && blockVisuals[key] === visual && built != null) {
-                    visual.idx = built
-                    invalidate()
-                } else if (doc === d && current === visual.block && blockVisuals[key] === visual) {
-                    // 构建失败时保持完整线性绘制，不缓存失败状态；后续重绘可重试。
-                    invalidate()
+                if (doc === d && current === visual.block && blockVisuals[key] === visual) {
+                    if (built != null) {
+                        visual.idx = built
+                        invalidate()
+                    } else {
+                        // 失败后保持完整线性绘制，避免每次 onDraw 都重复启动失败任务。
+                        visual.failed = true
+                    }
                 }
             }
         }, "CadBlockIndex").apply { isDaemon = true }.start()
