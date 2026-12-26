@@ -138,16 +138,16 @@ class CadFileIo {
                 // 版本不符、截断或校验失败：删除坏快照，继续走原始完整解析链路。
                 runCatching { parsedCache.delete() }
             }
-            if (!DwgBridge.isAvailable) {
+            val cachedDxf = if (cacheKey != null && conversionCacheDir != null) {
+                File(conversionCacheDir, "$cacheKey.dxf").takeIf { it.isFile && it.length() > 0L }
+            } else null
+            if (!DwgBridge.isAvailable && cachedDxf == null) {
                 throw IOException(
                     "这台设备没能加载 DWG 解码库（LibreDWG），可能是 CPU 架构不在支持范围内。\n" +
                         "本包内置 arm64-v8a 与 armeabi-v7a 两种；\n" +
                         "临时办法：把图纸另存为 DXF 后再打开，其它功能不受影响。"
                 )
             }
-            val cachedDxf = if (cacheKey != null && conversionCacheDir != null) {
-                File(conversionCacheDir, "$cacheKey.dxf").takeIf { it.isFile && it.length() > 0L }
-            } else null
             val cacheHit = cachedDxf != null
             if (cacheHit) cachedDxf?.setLastModified(System.currentTimeMillis())
             val dxfFile = cachedDxf ?: try {
@@ -158,6 +158,7 @@ class CadFileIo {
             onProgress?.invoke(0)
             val convertStartedAt = System.currentTimeMillis()
             var code = if (cacheHit) 0 else DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
+            var convertMs = 0L
             // v1.0.17：读大图失败后重试一次。
             // LibreDWG 在手机上读 70 万级图元的图纸时会因为瞬时内存压力在读取阶段报
             // INTERNALERROR（错误码 1000 + 别的位，例如 39MB 那张的 1444），
@@ -170,6 +171,7 @@ class CadFileIo {
                 onProgress?.invoke(0)
                 code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
             }
+            if (!cacheHit) convertMs = System.currentTimeMillis() - convertStartedAt
             // 非空转换结果以 .part 暂存后改名，避免中断时留下可命中的半文件。
             if (!cacheHit && dxfFile.exists() && dxfFile.length() > 0L && conversionCacheDir != null && cacheKey != null) {
                 runCatching {
@@ -222,7 +224,6 @@ class CadFileIo {
             doc.sourceName = displayName
             val dxfBytes = dxfFile.length()
             val dxfKb = dxfBytes / 1024
-            val convertMs = System.currentTimeMillis() - convertStartedAt
             // Avoid three additional full-entity passes just to assemble diagnostic log maps.
             // Keep lightweight timing and document-size metrics; detailed breakdown belongs in profiling builds.
             android.util.Log.i(
@@ -247,7 +248,7 @@ class CadFileIo {
             }
             // 只缓存成功解析且含有顶层图元的完整 CadDocument；原始 DXF 缓存仍保留，
             // 快照损坏或版本升级时可无损回退，不会再次触发 DWG 转换。
-            if (parsedCache != null) {
+            if (parsedCache != null && reader.collectedWarnings().isEmpty()) {
                 runCatching {
                     CadBinary.write(doc, parsedCache)
                     parsedCache.setLastModified(System.currentTimeMillis())
