@@ -345,6 +345,21 @@ class CadView @JvmOverloads constructor(
         return null
     }
 
+    /**
+     * 模型空间子集依赖实体列表及 modelMask。图元增删改后必须与顶层空间索引
+     * 一起失效，不能只按 BooleanArray 引用判断（掩码可能原地更新）。
+     * generation 使旧后台任务的结果无法覆盖新文档/新实体快照。
+     */
+    private fun invalidateModelSubset() {
+        modelIndexGeneration++
+        modelList = null
+        modelIndex = null
+        modelFor = null
+        modelMaskRef = null
+        modelIndexBuilding = false
+        modelIndexFailed = false
+    }
+
     /** 图元增删改后调用，让索引失效并异步重建。 */
     fun invalidateIndex() {
         spatialEpoch++
@@ -353,6 +368,7 @@ class CadView @JvmOverloads constructor(
         spatialRevision = Long.MIN_VALUE
         pendingSpatialFor = null
         pendingSpatialRevision = Long.MIN_VALUE
+        invalidateModelSubset()
         doc?.let(::requestSpatialIndex)
         renderer.invalidate()
         invalidate()
@@ -371,6 +387,9 @@ class CadView @JvmOverloads constructor(
         maskRef = null
         maskSize = -1
         doc = newDoc
+        // 文档切换时释放旧块的路径/索引缓存，并使旧的模型视口后台任务失效。
+        blockVisuals.clear()
+        invalidateModelSubset()
         spatialEpoch++
         spatial = null
         spatialFor = null
