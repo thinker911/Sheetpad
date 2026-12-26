@@ -122,8 +122,29 @@ class CadFileIo {
                 }
             }
 
-            // SHA-256 内容指纹作为缓存身份，缓存版本随转换/修复规则变化递增。
+            // SHA-256 内容指纹同时用于转换缓存和解析结果缓存。解析缓存版本独立递增：
+            // DxfReader 的语义或 CadBinary 的字段格式变化时，旧快照自动失效。
             val cacheKey = conversionCacheDir?.let { dwgCacheKey(file) }
+            val parsedCache = if (cacheKey != null && conversionCacheDir != null) {
+                File(conversionCacheDir, "${cacheKey}_parsed_v${DWG_PARSE_CACHE_REVISION}_cadbin_v${CadBinary.VERSION}.bin")
+            } else null
+            if (parsedCache != null && parsedCache.isFile && parsedCache.length() > 0L) {
+                val cachedDoc = runCatching { CadBinary.read(parsedCache) }.getOrNull()
+                if (cachedDoc != null && cachedDoc.entities.isNotEmpty()) {
+                    cachedDoc.sourceFormat = "DWG"
+                    cachedDoc.sourceName = displayName
+                    parsedCache.setLastModified(System.currentTimeMillis())
+                    onProgress?.invoke(100)
+                    android.util.Log.i(
+                        "SheetpadDwgDiag",
+                        "file=${displayName.take(80)} inputBytes=${file.length()} " +
+                            "parsedCacheHit=true entities=${cachedDoc.entities.size} blocks=${cachedDoc.blocks.size}"
+                    )
+                    return OpenResult.Drawing(cachedDoc, emptyList(), displayName)
+                }
+                // 版本不符、截断或校验失败：删除坏快照，继续走原始完整解析链路。
+                runCatching { parsedCache.delete() }
+            }
             val cachedDxf = if (cacheKey != null && conversionCacheDir != null) {
                 File(conversionCacheDir, "$cacheKey.dxf").takeIf { it.isFile && it.length() > 0L }
             } else null
@@ -224,6 +245,18 @@ class CadFileIo {
                         "建议在电脑上另存为 DXF 后再打开，其它功能不受影响。"
                 )
             }
+            // 只缓存成功解析且含有顶层图元的完整 CadDocument；原始 DXF 缓存仍保留，
+            // 快照损坏或版本升级时可无损回退，不会再次触发 DWG 转换。
+            if (parsedCache != null) {
+                runCatching {
+                    CadBinary.write(doc, parsedCache)
+                    parsedCache.setLastModified(System.currentTimeMillis())
+                    pruneDwgConversionCache(conversionCacheDir!!, parsedCache)
+                }.onFailure { error ->
+                    android.util.Log.w("SheetpadDwgDiag", "parsed snapshot cache write failed", error)
+                    runCatching { File(parsedCache.parentFile, parsedCache.name + ".part").delete() }
+                }
+            }
             return OpenResult.Drawing(doc, reader.collectedWarnings(), displayName)
         }
 
@@ -320,8 +353,9 @@ class CadFileIo {
 
     /** 最多保留 512 MiB 的转换缓存，优先淘汰最久未使用的文件。 */
     private fun pruneDwgConversionCache(dir: File, keep: File) {
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".dxf") }
-            ?.sortedBy { it.lastModified() } ?: return
+        val files = dir.listFiles { f ->
+            f.isFile && (f.name.endsWith(".dxf") || f.name.endsWith(".bin"))
+        }?.sortedBy { it.lastModified() } ?: return
         var total = files.sumOf { it.length() }
         val limit = 512L * 1024L * 1024L
         for (candidate in files) {
@@ -378,6 +412,9 @@ class CadFileIo {
     }.getOrDefault("")
 
     private companion object {
+        /** DxfReader 语义变更时递增，避免旧解析结果被误当作新格式缓存。 */
+        const val DWG_PARSE_CACHE_REVISION = 1
+
         /** 扩展名先看一遍；真正的判定还是靠 ArchiveBook.detect 读文件头 */
         val ARCHIVE_EXT = setOf("zip", "rar", "7z")
     }
