@@ -2125,6 +2125,7 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
     var preparedFile by remember { mutableStateOf<File?>(null) }
     var panel by remember { mutableIntStateOf(0) }
     var measure by remember { mutableStateOf(false) }
+    var measureMode by remember { mutableStateOf("distance") }
     var note by remember { mutableStateOf<String?>(null) }
     var layers by remember { mutableStateOf<List<CadLayer>>(emptyList()) }
     var layerCurrent by remember { mutableStateOf("") }
@@ -2321,13 +2322,19 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
                 layerCount = layers.size,
                 measure = measure,
                 measureCount = 0,
+                measureMode = measureMode,
+                onMeasureMode = { mode ->
+                    measureMode = mode
+                    measure = true
+                    evalString("window.Sheetpad?.startMeasure?.(${JSONObject.quote(mode)})")
+                },
                 panel = panel,
                 onLayer = { panel = if (panel == 1) 0 else 1 },
                 onMeasure = {
                     val next = !measure
                     measure = next
                     evalString(
-                        if (next) "window.Sheetpad?.startMeasure?.()"
+                        if (next) "window.Sheetpad?.startMeasure?.(${JSONObject.quote(measureMode)})"
                         else "window.Sheetpad?.clearMeasure?.()"
                     )
                 },
