@@ -1859,7 +1859,7 @@ private fun MeasureHint(count: Int?, onClear: () -> Unit) {
         Text(
             when {
                 count == null -> "测量中 · 点选图纸测量"
-                count == 0 -> "点取两点测距，继续点测面积"
+                count == 0 -> "点两点测距；继续加点测连续长度与面积"
                 else -> "已测 $count 个点"
             },
             fontSize = 11.sp,
