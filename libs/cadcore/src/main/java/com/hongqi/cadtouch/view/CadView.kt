@@ -1332,6 +1332,15 @@ class CadView @JvmOverloads constructor(
                 val len = a.distanceTo(b)
                 canvas.drawText(fmtLen(len), mx + 14f, my - 10f, measureTextPaint)
             }
+            if (pts.size >= 3) {
+                // 面积按闭合多边形计算，预览时也显示最后一点到起点的闭合边。
+                val first = pts.first()
+                val last = pts.last()
+                canvas.drawLine(
+                    worldToScreenX(last.x), worldToScreenY(last.y),
+                    worldToScreenX(first.x), worldToScreenY(first.y), measurePaint
+                )
+            }
             fillPaint.color = Color.parseColor("#00E5FF")
             for (p in pts) canvas.drawCircle(worldToScreenX(p.x), worldToScreenY(p.y), 5f, fillPaint)
             if (pts.size >= 3) {
@@ -1605,8 +1614,9 @@ class CadView @JvmOverloads constructor(
             Mode.TEXT -> onTextRequest?.invoke(w)
 
             Mode.MEASURE -> {
+                // 连续取点：两点显示距离，三个及以上同时显示累计折线长度和多边形面积。
+                // 不在第四个点时自动清空，否则无法测量较长路径或多边形。
                 measurePoints.add(w)
-                if (measurePoints.size > 3) measurePoints.clear()
                 invalidate()
             }
 
@@ -1981,7 +1991,9 @@ class CadView @JvmOverloads constructor(
         if (measurePoints.size == 2) {
             val len = measurePoints[0].distanceTo(measurePoints[1])
             sb.append("   距离 ").append(Geo.formatLength(len))
-        } else if (measurePoints.size == 3) {
+        } else if (measurePoints.size >= 3) {
+            val length = measurePoints.zipWithNext().sumOf { (a, b) -> a.distanceTo(b) }
+            sb.append("   连续长度 ").append(Geo.formatLength(length))
             sb.append("   面积 ").append(Geo.formatArea(Geo.polygonArea(measurePoints)))
         }
         return sb.toString()
