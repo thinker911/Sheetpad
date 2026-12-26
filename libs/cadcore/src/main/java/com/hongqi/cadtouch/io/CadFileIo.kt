@@ -128,6 +128,7 @@ class CadFileIo {
                 File(file.parentFile ?: file, "converted_${System.currentTimeMillis()}.dxf")
             }
             onProgress?.invoke(0)
+            val convertStartedAt = System.currentTimeMillis()
             var code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
             // v1.0.17：读大图失败后重试一次。
             // LibreDWG 在手机上读 70 万级图元的图纸时会因为瞬时内存压力在读取阶段报
@@ -164,10 +165,28 @@ class CadFileIo {
             // 手机上显示成一串 ◆?（用户反馈"符号不对"）。这里先做一遍字节级缝合。
             val repaired = repairSplitUtf8(dxfFile) ?: dxfFile
             val reader = DxfReader().also { it.onProgress = onProgress }
+            val parseStartedAt = System.currentTimeMillis()
             val doc = reader.readFile(repaired)
+            val parseMs = System.currentTimeMillis() - parseStartedAt
             doc.sourceFormat = "DWG"
             doc.sourceName = displayName
-            val dxfKb = dxfFile.length() / 1024
+            val dxfBytes = dxfFile.length()
+            val dxfKb = dxfBytes / 1024
+            val convertMs = System.currentTimeMillis() - convertStartedAt
+            val entityTypes = doc.entities.groupingBy { it::class.simpleName ?: "?" }.eachCount()
+            val wallLayers = doc.entities.groupingBy { it.layer }.eachCount()
+                .filterKeys { it.contains("WALL", ignoreCase = true) }
+            val textStyleUsage = doc.entities.filterIsInstance<com.hongqi.cadtouch.model.TextEntity>()
+                .groupingBy { it.styleName }.eachCount()
+            android.util.Log.i(
+                "SheetpadDwgDiag",
+                "file=${displayName.take(80)} inputBytes=${file.length()} dxfBytes=${dxfBytes} " +
+                    "convertMs=${convertMs} parseMs=${parseMs} code=${code} " +
+                    "entities=${doc.entities.size} blocks=${doc.blocks.size} " +
+                    "entityTypes=${entityTypes} wallLayers=${wallLayers} " +
+                    "textStyles=${doc.textStyles.values.map { it.name + ":" + it.fontFile + ":" + it.bigFontFile }} " +
+                    "textStyleUsage=${textStyleUsage} warnings=${reader.collectedWarnings().size}"
+            )
             dxfFile.delete()
             if (repaired !== dxfFile) repaired.delete()
             // 转出来了却一个图形都没有 = 打开必然一片空白，与其让用户对着白屏发呆，不如说清楚
