@@ -3,6 +3,7 @@ package com.hongqi.cadtouch
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.LineEntity
 import com.hongqi.cadtouch.model.Point2
+import com.hongqi.cadtouch.render.SpatialIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -98,6 +99,45 @@ class RobustBoundsTest {
         val exact = requireNotNull(doc.contentBounds())
         assertEquals(exact.minX, b.minX, 1.0)
         assertEquals(exact.maxX, b.maxX, 1.0)
+    }
+
+    @Test
+    fun fitBoundsFromSpatialIndexMatchesDirectCalculation() {
+        val doc = CadDocument()
+        for (i in 0 until 120) {
+            val x = (i % 12) * 900.0
+            val y = (i / 12) * 700.0
+            doc.entities.add(line(x, y, len = 240.0))
+        }
+        // 加入远处簇和跨图垃圾线，确保复用 bounds 不改变主体簇选择。
+        for (i in 0 until 24) {
+            doc.entities.add(line(6_500_000.0 + i * 500.0, 2_900_000.0, len = 300.0))
+        }
+        doc.entities.add(line(-1_800_000.0, -660_000.0, len = 18_000_000.0))
+
+        val direct = requireNotNull(doc.fitBounds())
+        val index = SpatialIndex(doc.entities, null)
+        val reused = requireNotNull(doc.fitBoundsFrom(index.boundsSnapshot()))
+        assertEquals(direct.minX, reused.minX, 0.001)
+        assertEquals(direct.minY, reused.minY, 0.001)
+        assertEquals(direct.maxX, reused.maxX, 0.001)
+        assertEquals(direct.maxY, reused.maxY, 0.001)
+    }
+
+    @Test
+    fun fitBoundsCacheInvalidatesWhenTrackedEntitiesChange() {
+        val doc = CadDocument()
+        doc.entities.add(line(0.0, 0.0, len = 10.0))
+        doc.entities.add(line(20.0, 20.0, len = 10.0))
+
+        val before = requireNotNull(doc.fitBounds())
+        assertEquals(30.0, before.maxX, 0.001)
+
+        // EntityList 的 revision 必须让缓存失效，新的图元不能被旧包围盒漏掉。
+        doc.entities.add(line(100.0, 100.0, len = 10.0))
+        val after = requireNotNull(doc.fitBounds())
+        assertEquals(110.0, after.maxX, 0.001)
+        assertEquals(110.0, after.maxY, 0.001)
     }
 
     @Test

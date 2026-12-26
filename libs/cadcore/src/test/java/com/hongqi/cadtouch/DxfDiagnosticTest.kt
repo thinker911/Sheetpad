@@ -49,6 +49,11 @@ class DxfDiagnosticTest {
         println("顶层图元 ${doc.entities.size}，图层 ${doc.layers.size}，已解析块 ${blocks.size} 个")
         println("按类型：$byType")
         println("布局：${doc.layouts.map { "${it.name}(${it.entityCount})" }}")
+        println("文字样式 ${doc.textStyles.size} 个：${doc.textStyles.values.map { "${it.name} -> ${it.fontFile}" + if (it.bigFontFile.isNotBlank()) " + ${it.bigFontFile}" else "" }}")
+        val usedStyles = doc.entities.filterIsInstance<com.hongqi.cadtouch.model.TextEntity>()
+            .map { it.styleName.uppercase() }.toSet()
+        val missingStyles = usedStyles - doc.textStyles.keys
+        println("文字实体样式引用：${usedStyles.size} 种；STYLE 表未定义：${missingStyles.take(20)}")
         println("包围盒：${doc.contentBounds()}")
         println("模型空间子集 ${doc.modelMask?.count { it } ?: -1} 个（-1 表示未按布局遮罩）")
         println("块内图元合计 ${blocks.values.sumOf { it.entities.size }}")

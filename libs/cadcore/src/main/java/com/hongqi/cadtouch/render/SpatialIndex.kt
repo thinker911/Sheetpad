@@ -33,6 +33,9 @@ class SpatialIndex(
     private val offsets: IntArray      // 长度 = cols*rows + 1
     private val order: IntArray        // 每个格子里的图元下标，按升序
     private val stamp: IntArray
+    // Keep oversized bounds out of the per-cell CSR lists.
+    private val largeEntityIndices: IntArray
+    private val candidateBuffer: IntArray
     private var stampSeed = 0
 
     init {
@@ -59,10 +62,21 @@ class SpatialIndex(
         cellH = h / rows
 
         val counts = IntArray(cols * rows)
+        val largeFlags = BooleanArray(n)
+        val largeCellThreshold = max(32, min(64, (cols * rows) / 1024))
+        var largeCount = 0
         for (i in 0 until n) {
             val b = entityBounds[i] ?: continue
-            forEachCell(b) { c -> counts[c]++ }
+            if (coveredCellCount(b) > largeCellThreshold) {
+                largeFlags[i] = true
+                largeCount++
+            } else {
+                forEachCell(b) { c -> counts[c]++ }
+            }
         }
+        largeEntityIndices = IntArray(largeCount)
+        var largeAt = 0
+        for (i in largeFlags.indices) if (largeFlags[i]) largeEntityIndices[largeAt++] = i
 
         offsets = IntArray(cols * rows + 1)
         var acc = 0
@@ -75,19 +89,28 @@ class SpatialIndex(
         order = IntArray(acc)
         val cursor = offsets.copyOf()
         for (i in 0 until n) {
+            if (largeFlags[i]) continue
             val b = entityBounds[i] ?: continue
             forEachCell(b) { c -> order[cursor[c]++] = i }
         }
-        // 同一格内保证按下标升序，pick 的"最上层优先"依赖这一点
-        for (c in 0 until cols * rows) {
-            val from = offsets[c]
-            val to = offsets[c + 1]
-            if (to - from > 1) order.sort(from, to)
-        }
+        // order 按实体下标 i 从小到大填充；每个格子的 cursor 只向前递增，
+        // 因此同一格内天然保持原始下标升序，无需再逐格排序。
+        // 旧实现对最多 256×256 个格子分别调用 sort，实体越多、网格越密，
+        // 这段重复排序越容易拉长首帧前的索引构建时间。
         stamp = IntArray(n)
+        candidateBuffer = IntArray(n)
     }
 
     fun size(): Int = entities.size
+
+    /** Read-only view of bounds computed during index construction, aligned to entity indices. */
+    fun boundsSnapshot(): List<Bounds?> = entityBounds.asList()
+
+    private fun coveredCellCount(b: Bounds): Int {
+        val width = colOf(b.maxX) - colOf(b.minX) + 1
+        val height = rowOf(b.maxY) - rowOf(b.minY) + 1
+        return width * height
+    }
 
     private inline fun forEachCell(b: Bounds, action: (Int) -> Unit) {
         val c0 = colOf(b.minX)
@@ -117,6 +140,13 @@ class SpatialIndex(
             java.util.Arrays.fill(stamp, 0)
             stampSeed = 1
         }
+        var candidateCount = 0
+        fun addCandidate(i: Int) {
+            if (stamp[i] == stampSeed) return
+            stamp[i] = stampSeed
+            candidateBuffer[candidateCount++] = i
+        }
+
         val c0 = colOf(rect.minX)
         val c1 = colOf(rect.maxX)
         val r0 = rowOf(rect.minY)
@@ -125,17 +155,20 @@ class SpatialIndex(
             val base = r * cols
             for (c in c0..c1) {
                 val cell = base + c
-                val from = offsets[cell]
-                val to = offsets[cell + 1]
-                for (k in from until to) {
-                    val i = order[k]
-                    if (stamp[i] == stampSeed) continue
-                    stamp[i] = stampSeed
-                    val b = entityBounds[i] ?: continue
-                    if (!intersects(rect, b)) continue
-                    action(entities[i], b)
-                }
+                for (k in offsets[cell] until offsets[cell + 1]) addCandidate(order[k])
             }
+        }
+        for (i in largeEntityIndices) {
+            val b = entityBounds[i] ?: continue
+            if (intersects(rect, b)) addCandidate(i)
+        }
+
+        // Merge candidates in original entity order to preserve CAD draw order.
+        java.util.Arrays.sort(candidateBuffer, 0, candidateCount)
+        for (k in 0 until candidateCount) {
+            val i = candidateBuffer[k]
+            val b = entityBounds[i] ?: continue
+            if (intersects(rect, b)) action(entities[i], b)
         }
     }
 
@@ -165,6 +198,12 @@ class SpatialIndex(
                     out.add(i)
                 }
             }
+        }
+        for (i in largeEntityIndices) {
+            val b = entityBounds[i] ?: continue
+            if (stamp[i] == stampSeed) continue
+            stamp[i] = stampSeed
+            if (intersects(rect, b)) out.add(i)
         }
         out.sort()
         val arr = IntArray(out.size)

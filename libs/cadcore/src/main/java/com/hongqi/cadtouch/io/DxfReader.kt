@@ -436,11 +436,11 @@ class DxfReader {
             val g = c.next() ?: return
             if (g.code == 0) {
                 record?.let {
-                    if (recordType == "BLOCK_RECORD") applyBlockRecord(it) else applyLayerRecord(it, doc)
+                    when (recordType) { "BLOCK_RECORD" -> applyBlockRecord(it); "STYLE" -> applyTextStyleRecord(it, doc); "LAYER" -> applyLayerRecord(it, doc) }
                 }
                 recordType = g.value
                 record = when (g.value) {
-                    "LAYER", "BLOCK_RECORD" -> mutableListOf()
+                    "LAYER", "BLOCK_RECORD", "STYLE" -> mutableListOf()
                     "ENDSEC" -> return
                     else -> null
                 }
@@ -448,6 +448,21 @@ class DxfReader {
                 record?.add(g)
             }
         }
+    }
+
+    /** Keep the original STYLE table data so the renderer can resolve the requested font. */
+    private fun applyTextStyleRecord(rec: List<G>, doc: CadDocument) {
+        val name = rec.firstOrNull { it.code == 2 }?.value?.trim().orEmpty()
+        if (name.isEmpty()) return
+        val font = rec.firstOrNull { it.code == 3 }?.value?.trim().orEmpty()
+        val bigFont = rec.firstOrNull { it.code == 4 }?.value?.trim().orEmpty()
+        val flags = rec.firstOrNull { it.code == 70 }?.value?.toIntOrNull() ?: 0
+        doc.textStyles[name.uppercase()] = com.hongqi.cadtouch.model.CadTextStyle(
+            name = name,
+            fontFile = font,
+            bigFontFile = bigFont,
+            flags = flags
+        )
     }
 
     /** 块记录表只要"句柄 -> 块名"，用来认出 *Paper_Space* 系列 */
@@ -748,7 +763,8 @@ class DxfReader {
                 listOf(
                     TextEntity(
                         byLayer, Point2(d(10), d(20)), h, content, d(50), colorAci, handle,
-                        widthFactor = wf
+                        widthFactor = wf,
+                        styleName = s(7)?.ifBlank { "STANDARD" } ?: "STANDARD"
                     )
                 )
             }
@@ -772,7 +788,8 @@ class DxfReader {
                 else listOf(
                     TextEntity(
                         byLayer, Point2(d(10), d(20)), h, text, d(50), colorAci, handle,
-                        boxWidth = boxW, lineSpacing = lineSp
+                        boxWidth = boxW, lineSpacing = lineSp,
+                        styleName = s(7)?.ifBlank { "STANDARD" } ?: "STANDARD"
                     )
                 )
             }
@@ -1039,9 +1056,11 @@ class DxfReader {
                         center = Point2(d(10), d(20)),
                         width = w,
                         height = h,
+                        // group 12/22 是 DCS 视图中心；group 17/27 是 WCS 目标点。
                         viewCenter = Point2(d(12), d(22)),
                         viewHeight = d(45),
                         rotationRad = Math.toRadians(d(51)),
+                        viewTarget = Point2(d(17), d(27)),
                         colorAci = colorAci,
                         handle = handle
                     )

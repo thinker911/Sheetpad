@@ -20,6 +20,13 @@ object AciColors {
         0xFFC0C0C0.toInt()  // 9 浅灰
     )
 
+    // 深色画布调色板固定不变。预先生成 0..255 的结果，避免每个图元每帧
+    // 重复执行 HSV 转换（其中还会创建临时 Triple 对象）。
+    private val DARK_CANVAS = IntArray(256) { aci ->
+        val color = of(aci)
+        if (color == 0xFF000000.toInt()) BASIC[7] else color
+    }
+
     fun of(aci: Int): Int {
         if (aci in 0..9) return BASIC[aci]
         if (aci < 0 || aci > 255) return BASIC[7]
@@ -57,10 +64,8 @@ object AciColors {
     }
 
     /** 深色画布上，纯黑线（ACI 7 在某些图纸里代表黑）统一显示成浅色 */
-    fun forDarkCanvas(aci: Int): Int {
-        val c = of(aci)
-        return if (c == 0xFF000000.toInt()) BASIC[7] else c
-    }
+    fun forDarkCanvas(aci: Int): Int =
+        if (aci in DARK_CANVAS.indices) DARK_CANVAS[aci] else BASIC[7]
 
     private fun hsvToArgb(h: Float, s: Float, v: Float): Int {
         val c = v * s

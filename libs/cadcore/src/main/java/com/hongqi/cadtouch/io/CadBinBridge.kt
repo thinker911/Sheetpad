@@ -29,7 +29,8 @@ object CadBinBridge {
 
     /**
      * 直接把 DWG 写成 CadBinary 快照。
-     * @return 0 成功；100+ LibreDWG 读文件失败；200 一个图元都没解出来；其它为写盘失败
+     * @return 0 成功；100+ LibreDWG 读文件失败；200 没有图元；203 含未支持图元（应回退 DXF）；
+     *         204 达到图元上限而截断（应回退 DXF）；其它为写盘失败。
      */
     external fun nativeDwgToCadBinary(dwgPath: String, binPath: String): Int
 

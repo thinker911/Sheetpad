@@ -3,6 +3,7 @@ package com.hongqi.cadtouch
 import com.hongqi.cadtouch.io.CadBinary
 import com.hongqi.cadtouch.io.DxfReader
 import com.hongqi.cadtouch.model.CadDocument
+import com.hongqi.cadtouch.model.CadTextStyle
 import com.hongqi.cadtouch.model.InsertEntity
 import com.hongqi.cadtouch.model.LineEntity
 import com.hongqi.cadtouch.model.Point2
@@ -125,6 +126,14 @@ class BinaryRoundTripTest {
         try {
             file.writeText(dxf)
             val doc = DxfReader().readFile(file)
+            // 构造非默认文本/视口属性，验证快照不会悄悄丢失这些渲染信息。
+            val originalText = doc.entities.filterIsInstance<TextEntity>().first()
+            val textIndex = doc.entities.indexOf(originalText)
+            doc.entities[textIndex] = originalText.copy(boxWidth = 42.5, lineSpacing = 1.35, styleName = "ARCH")
+            doc.textStyles["ARCH"] = CadTextStyle("ARCH", "jzfz_ena.shx", "gbcbig.shx", 3)
+            val originalViewport = doc.entities.filterIsInstance<ViewportEntity>().first()
+            val viewportIndex = doc.entities.indexOf(originalViewport)
+            doc.entities[viewportIndex] = originalViewport.copy(viewTarget = Point2(123.0, 456.0))
             assertTrue("应解析出块定义", doc.blocks.isNotEmpty())
             assertTrue("顶层应保留块参照", doc.entities.any { it is InsertEntity })
 
@@ -139,7 +148,7 @@ class BinaryRoundTripTest {
 
                 CadBinary.write(doc, snap)
                 val back = CadBinary.read(snap)
-                assertNotNull("v3 快照应能读回", back)
+                assertNotNull("v5 快照应能读回", back)
                 back!!
                 assertEquals(doc.entities.size, back.entities.size)
                 assertEquals(doc.blocks.size, back.blocks.size)
@@ -148,8 +157,18 @@ class BinaryRoundTripTest {
                 assertNotNull("块参照应保留", ins)
                 assertNotNull("块参照包围盒应重算出来", ins!!.bounds)
                 assertNotNull("视口应保留", back.entities.filterIsInstance<ViewportEntity>().firstOrNull())
+                val viewport = back.entities.filterIsInstance<ViewportEntity>().first()
+                assertEquals(Point2(123.0, 456.0), viewport.viewTarget)
                 val txt = back.entities.filterIsInstance<TextEntity>().firstOrNull()
                 assertEquals("abc", txt?.text)
+                assertEquals(42.5, txt?.boxWidth ?: 0.0, 1e-9)
+                assertEquals(1.35, txt?.lineSpacing ?: 0.0, 1e-9)
+                assertEquals("ARCH", txt?.styleName)
+                val style = back.textStyles["ARCH"]
+                assertNotNull("文字样式表应保留", style)
+                assertEquals("jzfz_ena.shx", style?.fontFile)
+                assertEquals("gbcbig.shx", style?.bigFontFile)
+                assertEquals(3, style?.flags)
                 assertNotNull("块内文字应保留", back.blocks.values.firstOrNull { b ->
                     b.entities.any { it is TextEntity && it.text == "cell" }
                 })
@@ -160,6 +179,21 @@ class BinaryRoundTripTest {
             } finally {
                 snap.delete()
             }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun truncatedSnapshotIsRejected() {
+        val doc = CadDocument()
+        doc.entities.add(LineEntity("0", Point2(0.0, 0.0), Point2(10.0, 10.0)))
+        val file = File.createTempFile("sp-truncated", ".bin")
+        try {
+            CadBinary.write(doc, file)
+            val bytes = file.readBytes()
+            file.writeBytes(bytes.copyOf(bytes.size - 5))
+            assertNull("声明的图元数据不完整时必须拒绝快照", CadBinary.read(file))
         } finally {
             file.delete()
         }

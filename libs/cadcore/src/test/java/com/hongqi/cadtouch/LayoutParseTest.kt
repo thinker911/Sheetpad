@@ -1,6 +1,8 @@
 package com.hongqi.cadtouch
 
 import com.hongqi.cadtouch.io.DxfReader
+import com.hongqi.cadtouch.model.Point2
+import com.hongqi.cadtouch.model.ViewportEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,6 +77,80 @@ class LayoutParseTest {
         0
         EOF
     """.trimIndent()
+
+
+    @Test
+    fun viewportTransformUsesWcsTargetDcsCenterAndTwist() {
+        val viewport = ViewportEntity(
+            layer = "0",
+            center = Point2(50.0, 60.0),
+            width = 20.0,
+            height = 10.0,
+            viewCenter = Point2(5.0, 7.0),
+            viewHeight = 50.0,
+            rotationRad = Math.PI / 2.0,
+            viewTarget = Point2(1000.0, 2000.0)
+        )
+        val transform = viewport.modelToPaperTransform()
+
+        // WCS target maps to viewport center minus the DCS center offset.
+        val mappedTarget = transform.apply(viewport.viewTarget)
+        assertEquals(49.0, mappedTarget.x, 1e-9)
+        assertEquals(58.6, mappedTarget.y, 1e-9)
+
+        // A one-unit WCS +X vector is rotated +90 degrees and scaled by 0.2.
+        val mappedNext = transform.apply(Point2(1001.0, 2000.0))
+        assertEquals(49.0, mappedNext.x, 1e-9)
+        assertEquals(58.8, mappedNext.y, 1e-9)
+    }
+
+
+    @Test
+    fun viewportParserPreservesWcsTargetAndDcsCenter() {
+        val dxf = """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            VIEWPORT
+            8
+            0
+            10
+            50
+            20
+            60
+            40
+            10
+            41
+            20
+            69
+            2
+            12
+            5
+            22
+            7
+            45
+            50
+            51
+            90
+            17
+            1000
+            27
+            2000
+            0
+            ENDSEC
+            0
+            EOF
+        """.trimIndent()
+        val viewport = DxfReader().readText(dxf, "viewport.dxf")
+            .entities.filterIsInstance<ViewportEntity>().single()
+        assertEquals(1000.0, viewport.viewTarget.x, 1e-9)
+        assertEquals(2000.0, viewport.viewTarget.y, 1e-9)
+        assertEquals(5.0, viewport.viewCenter.x, 1e-9)
+        assertEquals(7.0, viewport.viewCenter.y, 1e-9)
+        assertEquals(Math.PI / 2.0, viewport.rotationRad, 1e-9)
+    }
 
     @Test
     fun paperSpaceGoesToNamedLayout() {

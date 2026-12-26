@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Random
+import java.util.IdentityHashMap
 
 /**
  * 空间索引的正确性与性能对照。
@@ -109,5 +110,29 @@ class SpatialIndexTest {
 
         assertTrue("索引应至少快 5 倍", indexMs * 5 < bruteMs)
         assertTrue("索引单帧应低于 16ms", indexMs < 16.0)
+    }
+
+    @Test
+    fun 超大包围盒走独立候选且查询完整并保持绘制顺序() {
+        val entities = buildDocument(10_000, extent = 1_000.0)
+        // 这个实体的 AABB 覆盖绝大多数网格；不应被重复塞入每个 CSR 单元。
+        entities.add(LineEntity("0", Point2(-10_000.0, -10_000.0), Point2(10_000.0, 10_000.0)))
+        val bounds = boundsOfAll(entities)
+        val index = SpatialIndex(entities, bounds)
+        val view = Bounds(490.0, 490.0, 510.0, 510.0)
+
+        val order = IdentityHashMap<CadEntity, Int>()
+        entities.forEachIndexed { i, entity -> order[entity] = i }
+        val actual = ArrayList<Int>()
+        index.forEachIn(view) { entity, _ -> actual.add(order[entity] ?: error("unknown entity")) }
+
+        val expected = entities.mapIndexedNotNull { i, entity ->
+            val b = Geo.boundsOf(entity) ?: return@mapIndexedNotNull null
+            if (b.maxX >= view.minX && b.minX <= view.maxX &&
+                b.maxY >= view.minY && b.minY <= view.maxY
+            ) i else null
+        }
+        assertEquals(expected, actual)
+        assertEquals(expected.toIntArray().toList(), index.indicesIn(view).toList())
     }
 }

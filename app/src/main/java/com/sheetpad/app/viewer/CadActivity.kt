@@ -79,7 +79,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.hongqi.cadtouch.export.PdfExporter
 import com.hongqi.cadtouch.io.CadFileIo
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadLayer
@@ -87,13 +86,11 @@ import com.hongqi.cadtouch.view.CadView
 import com.sheetpad.app.R
 import com.sheetpad.app.data.DerivedCache
 import com.sheetpad.app.data.ViewerPrefs
-import com.sheetpad.app.pdf.PdfActions
 import com.sheetpad.app.ui.MessagePill
 import com.sheetpad.app.ui.Palette
 import com.sheetpad.app.ui.SheetpadTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -252,6 +249,7 @@ class WebDwgShellActivity : ComponentActivity() {
     private var error by mutableStateOf<String?>(null)
     private var panel by mutableIntStateOf(0)
     private var measure by mutableStateOf(false)
+    private var measureMode by mutableStateOf("distance")
     private var note by mutableStateOf<String?>(null)
     private var layers by mutableStateOf<List<CadLayer>>(emptyList())
     private var layerCurrent by mutableStateOf("")
@@ -299,6 +297,12 @@ class WebDwgShellActivity : ComponentActivity() {
                         lastLog = logs.lastOrNull().orEmpty(),
                         panel = panel,
                         measure = measure,
+                        measureMode = measureMode,
+                        onMeasureMode = { mode ->
+                            measureMode = mode
+                            measure = true
+                            evalString("window.Sheetpad?.startMeasure?.(${JSONObject.quote(mode)})")
+                        },
                         note = note,
                         layers = layers,
                         layerCurrent = layerCurrent,
@@ -318,7 +322,7 @@ class WebDwgShellActivity : ComponentActivity() {
                                 val next = !measure
                                 measure = next
                                 evalString(
-                                    if (next) "window.Sheetpad?.startMeasure?.()"
+                                    if (next) "window.Sheetpad?.startMeasure?.(${JSONObject.quote(measureMode)})"
                                     else "window.Sheetpad?.clearMeasure?.()"
                                 )
                             }
@@ -356,6 +360,8 @@ class WebDwgShellActivity : ComponentActivity() {
                         onPickLayout = { picked ->
                             val actual = if (picked == "模型") "Model" else picked
                             activeLayout = actual
+                            measure = false
+                            evalString("window.Sheetpad?.clearMeasure?.()")
                             panel = 0
                             evalString(
                                 "window.Sheetpad?.setLayout?.(${JSONObject.quote(actual)})"
@@ -1051,6 +1057,8 @@ private fun WebDwgShellOverlay(
     lastLog: String,
     panel: Int,
     measure: Boolean,
+    measureMode: String,
+    onMeasureMode: (String) -> Unit,
     note: String?,
     layers: List<CadLayer>,
     layerCurrent: String,
@@ -1344,7 +1352,10 @@ private fun WebDwgShellOverlay(
             CadTools(
                 layerCount = layers.size,
                 measure = measure,
-                measureCount = 0,
+                // Web 内核不向原生层暴露测量点数；null 表示数量未知，而不是 0。
+                measureCount = null,
+                measureMode = measureMode,
+                onMeasureMode = onMeasureMode,
                 panel = panel,
                 onLayer = onPanelLayer,
                 onMeasure = onPanelMeasure,
@@ -1411,14 +1422,12 @@ private fun briefLoadingText(status: String?): String? {
 @Composable
 private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val cache = remember { DerivedCache(context) }
 
     var doc by remember { mutableStateOf<CadDocument?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("正在打开…") }
     var progress by remember { mutableStateOf<Float?>(null) }
-    var exporting by remember { mutableStateOf(false) }
     var cadView by remember { mutableStateOf<CadView?>(null) }
     var panel by remember { mutableStateOf(0) }          // 0 收起 / 1 图层 / 2 布局
     var measure by remember { mutableStateOf(false) }
@@ -1533,32 +1542,6 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
         onBack = onBack,
         progress = if (doc == null && error == null) progress else null,
         progressLabel = if (doc == null && error == null) status else null,
-        actions = listOf(
-            ViewerAction(
-                label = "导出整页 PDF",
-                iconRes = R.drawable.ic_file_pdf,
-                enabled = doc != null && !exporting
-            ) {
-                val current = doc ?: return@ViewerAction
-                exporting = true
-                scope.launch {
-                    val outcome = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                            val base = name.substringBeforeLast('.', name)
-                            val out = File(dir, "$base-${System.currentTimeMillis() % 100000}.pdf")
-                            out.outputStream().use { stream -> PdfExporter.export(context, current, stream) }
-                            out
-                        }
-                    }
-                    exporting = false
-                    outcome.onSuccess { file ->
-                        val shared = PdfActions.shareFile(context, file, name.substringBeforeLast('.', name))
-                        note = if (shared) "已生成 PDF，选择要分享到哪里" else "已生成 PDF：${file.name}"
-                    }.onFailure { note = "导出失败：${it.message ?: it.javaClass.simpleName}" }
-                }
-            }
-        ),
         onSwitchEngine = if (name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)) {
             {
                 ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
@@ -1679,6 +1662,9 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     current = activeLayout ?: loaded.layouts.firstOrNull()?.name ?: "模型空间",
                     onPick = { layoutName ->
                         activeLayout = layoutName
+                        measure = false
+                        cadView?.setMode(CadView.Mode.PAN)
+                        cadView?.clearMeasure()
                         cadView?.setActiveLayout(layoutName)
                         panel = 0
                         note = "已切到「$layoutName」"
@@ -1817,7 +1803,9 @@ private fun CacheMenuRow(
 private fun BoxScope.CadTools(
     layerCount: Int,
     measure: Boolean,
-    measureCount: Int,
+    measureCount: Int?,
+    measureMode: String = "distance",
+    onMeasureMode: ((String) -> Unit)? = null,
     panel: Int,
     onLayer: () -> Unit,
     onMeasure: () -> Unit,
@@ -1833,6 +1821,27 @@ private fun BoxScope.CadTools(
     ) {
         if (measure) {
             MeasureHint(count = measureCount, onClear = onClearMeasure)
+            if (onMeasureMode != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xEB0F1618))
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    listOf("distance" to "距离", "continuous" to "连续", "area" to "面积").forEach { (mode, label) ->
+                        val selected = measureMode == mode
+                        Text(
+                            label,
+                            fontSize = 11.sp,
+                            color = if (selected) Palette.accent else Palette.sub,
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Palette.accentSoft else Color.Transparent)
+                                .clickable { onMeasureMode(mode) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
         }
         Row(
@@ -1877,7 +1886,7 @@ private fun ToolCell(iconRes: Int, label: String, selected: Boolean, onClick: ()
 
 /** 测量态下的一条细提示 + 清空 */
 @Composable
-private fun MeasureHint(count: Int, onClear: () -> Unit) {
+private fun MeasureHint(count: Int?, onClear: () -> Unit) {
     Row(
         Modifier
             .clip(RoundedCornerShape(18.dp))
@@ -1887,7 +1896,11 @@ private fun MeasureHint(count: Int, onClear: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            if (count == 0) "点取两点测距，继续点测面积" else "已测 $count 个点",
+            when {
+                count == null -> "测量中 · 点选图纸测量"
+                count == 0 -> "点两点测距；继续加点测连续长度与面积"
+                else -> "已测 $count 个点"
+            },
             fontSize = 11.sp,
             color = Palette.sub
         )
@@ -1896,10 +1909,11 @@ private fun MeasureHint(count: Int, onClear: () -> Unit) {
             "清空",
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
-            color = if (count > 0) Palette.accent else Palette.sub,
+            color = if (count == null || count > 0) Palette.accent else Palette.sub,
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = count > 0, onClick = onClear)
+                // Web 测量点数未知时仍允许清空，避免只能关闭测量模式才能清除。
+                .clickable(enabled = count == null || count > 0, onClick = onClear)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
@@ -2116,6 +2130,7 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
     var preparedFile by remember { mutableStateOf<File?>(null) }
     var panel by remember { mutableIntStateOf(0) }
     var measure by remember { mutableStateOf(false) }
+    var measureMode by remember { mutableStateOf("distance") }
     var note by remember { mutableStateOf<String?>(null) }
     var layers by remember { mutableStateOf<List<CadLayer>>(emptyList()) }
     var layerCurrent by remember { mutableStateOf("") }
@@ -2311,14 +2326,21 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
             CadTools(
                 layerCount = layers.size,
                 measure = measure,
-                measureCount = 0,
+                // Web 内核不暴露测量点数，未知状态不能伪装成 0。
+                measureCount = null,
+                measureMode = measureMode,
+                onMeasureMode = { mode ->
+                    measureMode = mode
+                    measure = true
+                    evalString("window.Sheetpad?.startMeasure?.(${JSONObject.quote(mode)})")
+                },
                 panel = panel,
                 onLayer = { panel = if (panel == 1) 0 else 1 },
                 onMeasure = {
                     val next = !measure
                     measure = next
                     evalString(
-                        if (next) "window.Sheetpad?.startMeasure?.()"
+                        if (next) "window.Sheetpad?.startMeasure?.(${JSONObject.quote(measureMode)})"
                         else "window.Sheetpad?.clearMeasure?.()"
                     )
                 },
@@ -2363,6 +2385,8 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
                             val actual = labels.entries.firstOrNull { it.value == pickedLabel }?.key
                                 ?: pickedLabel
                             activeLayout = actual
+                            measure = false
+                            evalString("window.Sheetpad?.clearMeasure?.()")
                             panel = 0
                             evalString(
                                 "window.Sheetpad?.setLayout?.(${JSONObject.quote(actual)})"
