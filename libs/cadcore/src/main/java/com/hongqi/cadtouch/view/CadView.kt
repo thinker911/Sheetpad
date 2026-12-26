@@ -31,6 +31,7 @@ import com.hongqi.cadtouch.model.TextEntity
 import com.hongqi.cadtouch.model.ViewportEntity
 import com.hongqi.cadtouch.render.AciColors
 import com.hongqi.cadtouch.render.CadRenderer
+import com.hongqi.cadtouch.render.CadFontResolver
 import com.hongqi.cadtouch.render.SpatialIndex
 import java.util.Locale
 import kotlin.math.abs
@@ -140,14 +141,12 @@ class CadView @JvmOverloads constructor(
      * 而且各家 ROM 的默认中文字宽字形各不相同，同一张图在小米/华为上排版能差一截。
      * 内置一份后：字形稳定、符号齐全。字体缺失时安静回落到系统字体。
      */
-    private val textTypeface: android.graphics.Typeface? = runCatching {
-        android.graphics.Typeface.createFromAsset(context.assets, "fonts/NotoSansCJKsc-Regular.subset.ttf")
-    }.getOrNull()
+    private val fontResolver = CadFontResolver(context)
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
-        textTypeface?.let { typeface = it }
+        typeface = fontResolver.resolve(null)
     }
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -736,7 +735,8 @@ class CadView @JvmOverloads constructor(
         /** MTEXT 折行宽度（屏幕像素），0 = 不折行 */
         val boxWidthPx: Float,
         /** MTEXT 行距系数（组码 43，1.0 = 单倍；读进来时已做合理性过滤） */
-        val lineSpacing: Float
+        val lineSpacing: Float,
+        val typeface: android.graphics.Typeface
     )
 
     private val textBuffer = ArrayList<TextDraw>(256)
@@ -854,7 +854,8 @@ class CadView @JvmOverloads constructor(
                                 }).toFloat().coerceIn(0.05f, 10f),
                                 // MTEXT 参考矩形宽度换算成屏幕像素：有宽度就按它折行
                                 (e.boxWidth * abs(toWorld.scaleX) * scale).toFloat(),
-                                e.lineSpacing.toFloat().coerceIn(0.7f, 2.2f)
+                                e.lineSpacing.toFloat().coerceIn(0.7f, 2.2f),
+                                fontResolver.resolve(d.textStyles[e.styleName.uppercase(Locale.ROOT)])
                             )
                         )
                     }
@@ -974,6 +975,7 @@ class CadView @JvmOverloads constructor(
             }
             textPaint.textSize = t.sizePx
             textPaint.color = t.color
+            textPaint.typeface = t.typeface
             // MTEXT 的 \P 已是换行：一行一画，别当一条长串画出去（那就是"文字太长、顶穿表框"）
             // v1.0.17：MTEXT 自带参考矩形宽度时按宽度再折一道，长段落不再一条长线冲出图框
             val rawLines = t.text.lines
