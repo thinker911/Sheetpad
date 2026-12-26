@@ -13,6 +13,7 @@ import com.hongqi.cadtouch.model.PointEntity
 import com.hongqi.cadtouch.model.PolylineEntity
 import com.hongqi.cadtouch.model.TextEntity
 import com.hongqi.cadtouch.model.ViewportEntity
+import java.util.IdentityHashMap
 
 /**
  * 图元路径构建与缓存。
@@ -33,9 +34,23 @@ class CadRenderer {
         override fun hashCode(): Int = System.identityHashCode(entity)
     }
 
+    // Keep one reusable wrapper per cached entity so a hot redraw does not allocate a key each frame.
+    private val identityKeys = IdentityHashMap<CadEntity, IdentityKey>()
+
     private val cache = object : LruCache<IdentityKey, Path>(16 * 1024 * 1024) {
         override fun sizeOf(key: IdentityKey, value: Path): Int =
             estimatedPathBytes(key.entity)
+
+        override fun entryRemoved(
+            evicted: Boolean,
+            key: IdentityKey,
+            oldValue: Path,
+            newValue: Path?
+        ) {
+            if (newValue == null && identityKeys[key.entity] === key) {
+                identityKeys.remove(key.entity)
+            }
+        }
     }
 
     private fun estimatedPathBytes(entity: CadEntity): Int {
@@ -63,10 +78,11 @@ class CadRenderer {
     }
 
     fun pathFor(e: CadEntity): Path? {
-        val key = IdentityKey(e)
-        cache.get(key)?.let { return it }
+        val key = identityKeys[e]
+        if (key != null) cache.get(key)?.let { return it }
         val p = build(e) ?: return null
-        cache.put(key, p)
+        val cacheKey = key ?: IdentityKey(e).also { identityKeys[e] = it }
+        cache.put(cacheKey, p)
         return p
     }
 
