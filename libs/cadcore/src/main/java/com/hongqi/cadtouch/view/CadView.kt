@@ -330,7 +330,6 @@ class CadView @JvmOverloads constructor(
         spatial = null
         spatialFor = null
         spatialRevision = -1
-        junkSpanValid = false
         renderer.invalidate()
         undoStack.clear()
         redoStack.clear()
@@ -577,7 +576,6 @@ class CadView @JvmOverloads constructor(
 
         val d = doc
         if (d != null) {
-            ensureJunkSpan(d)
             textBuffer.clear()
             canvas.save()
             canvas.translate(offsetX, offsetY)
@@ -765,26 +763,6 @@ class CadView @JvmOverloads constructor(
     /** 外框体量超过整张图主体对角线的这么多倍，就按垃圾几何处理 */
     private val junkSpanFactor = 8.0
 
-    /**
-     * 判垃圾的体量阈值：整张图主体对角线 × 8，文档/布局变化后重算一次。
-     *
-     * 不能拿当前视图对角线当尺子：放大到局部时，一条正常的长边线也会超过 8 倍视图，
-     * 于是画面越放大越"缺线"。阈值必须与缩放无关。
-     */
-    private var junkSpan = 0.0
-    private var junkSpanValid = false
-
-    private fun ensureJunkSpan(d: CadDocument): Double {
-        if (junkSpanValid) return junkSpan
-        val b = d.fitBounds() ?: d.contentBounds()
-        val diag = if (b == null) 0.0 else spanOf(b)
-        junkSpan = if (diag > 0 && diag.isFinite()) diag * junkSpanFactor else 0.0
-        junkSpanValid = true
-        return junkSpan
-    }
-
-    private fun isJunkSpan(b: Bounds): Boolean = junkSpan > 0.0 && spanOf(b) > junkSpan
-
     private fun worldViewBounds(): Bounds {
         val vr = visibleWorldRect()
         return SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
@@ -931,8 +909,7 @@ class CadView @JvmOverloads constructor(
         // v1.0.16 曾在这里整块跳掉"外框跨度超过全图 8 倍"的块参照。
         // v1.0.17：真实施工图里有些正常块（天花灯具、图例）内部混了几条远处脏线，
         // 整块跳掉等于把有效符号一起删了——用户看到的"图纸显示不完整"。改成只跳过
-        // 离谱的**块内图元**（drawGroup 里的 isJunkSpan 已经按世界尺度判过一次），
-        // 块本身照画；真正横跨上千万的垃圾块由"进视野但一像素都没落在图上"自然排除。
+        // 块参照不按整体跨度过滤，块内实体由空间索引与屏幕裁剪控制，避免误删合法内容。
         val fully = worldBox.minX >= worldView.minX && worldBox.maxX <= worldView.maxX &&
             worldBox.minY >= worldView.minY && worldBox.maxY <= worldView.maxY
         drawGroup(
