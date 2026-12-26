@@ -156,6 +156,7 @@ struct Ctx {
     std::unordered_map<dwg_object *, std::string> layerNames;
     Buf ents;              // 图元区
     int count = 0;
+    int unsupported = 0;
     bool truncated = false;
 };
 
@@ -486,9 +487,14 @@ void emitEntity(Ctx &ctx, dwg_object *obj, const Mat &m, int depth) {
             emitText(ctx, s.c_str(), e->ins_pt.x, e->ins_pt.y, h, rot, m, layer, color);
             return;
         }
-        case DWG_TYPE_INSERT:
-        case DWG_TYPE_MINSERT: {
+        case DWG_TYPE_INSERT: {
             if (depth < MAX_DEPTH) emitInsert(ctx, obj, m, depth);
+            else ctx.unsupported++;
+            return;
+        }
+        case DWG_TYPE_MINSERT: {
+            // MINSERT 是阵列块参照；当前转换器尚未展开行列阵列，不能当作普通 INSERT。
+            ctx.unsupported++;
             return;
         }
         case DWG_TYPE_SPLINE: {
@@ -504,7 +510,9 @@ void emitEntity(Ctx &ctx, dwg_object *obj, const Mat &m, int depth) {
             return;
         }
         default:
-            return;   // 其余类型（HATCH / DIMENSION / 代理对象…）这一版跳过
+            // 不支持的图元必须让整条原生快路径失败并回退 DXF，不能静默丢图元。
+            ctx.unsupported++;
+            return;
     }
 }
 
@@ -620,8 +628,19 @@ int convert(const char *dwgPath, const char *binPath) {
     Ctx ctx;
     ctx.dwg = &dwg;
     collectTopLevel(ctx);
-    LOGI("entities=%d truncated=%d", ctx.count, ctx.truncated ? 1 : 0);
+    LOGI("entities=%d unsupported=%d truncated=%d", ctx.count, ctx.unsupported,
+         ctx.truncated ? 1 : 0);
 
+    // 原生格式尚未覆盖全部 DXF/CAD 元数据和图元类型。任何不完整迹象都必须失败，
+    // 由 Kotlin 调用方回退到完整 DWG→DXF→DxfReader 路径。
+    if (ctx.truncated) {
+        dwg_free(&dwg);
+        return 204;
+    }
+    if (ctx.unsupported > 0) {
+        dwg_free(&dwg);
+        return 203;
+    }
     if (ctx.count == 0) {
         dwg_free(&dwg);
         return 200;   // 一个图元都没解出来，交给 Kotlin 回退到 DXF 通道

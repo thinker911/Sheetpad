@@ -83,6 +83,15 @@ data class Bounds(val minX: Double, val minY: Double, val maxX: Double, val maxY
 /**
  * 图层。colorAci 为 AutoCAD 颜色索引（1~255），visible/locked 与 DXF LAYER 表保持一致。
  */
+data class CadTextStyle(
+    val name: String,
+    /** DXF STYLE group 3: primary font file name (for example txt.shx or a TTF). */
+    val fontFile: String,
+    /** DXF STYLE group 4: optional big-font file name. */
+    val bigFontFile: String = "",
+    val flags: Int = 0
+)
+
 data class CadLayer(
     val name: String,
     val colorAci: Int = 7,
@@ -190,7 +199,9 @@ data class TextEntity(
      * v1.0.31：以前行距写死 1.55×字高，源图里压到 0.7 的密排说明会被画得过松、
      * 挤到隔壁栏；放到 1.3 的表格注记又会叠在一起。
      */
-    val lineSpacing: Double = 1.0
+    val lineSpacing: Double = 1.0,
+    /** DXF STYLE table name from group 7; retained for font resolution and diagnostics. */
+    val styleName: String = "STANDARD"
 ) : CadEntity() {
     override fun withLayer(name: String) = copy(layer = name)
     override fun withColor(aci: Int) = copy(colorAci = aci)
@@ -241,13 +252,16 @@ data class ViewportEntity(
     val center: Point2,
     val width: Double,
     val height: Double,
-    /** 视口里看到的模型空间中心 */
+    /** 视口中心点，DXF group 12/22，属于 DCS 坐标 */
     val viewCenter: Point2 = Point2(0.0, 0.0),
     /** 视口高度对应的模型空间长度（0 表示没写，按 1:1 处理） */
     val viewHeight: Double = 0.0,
+    /** DXF group 51：视图扭转角（弧度） */
     val rotationRad: Double = 0.0,
     override val colorAci: Int = -1,
-    override val handle: String? = null
+    override val handle: String? = null,
+    /** DXF group 17/27：视图目标点，属于 WCS；放在末尾以兼容旧的位置参数调用 */
+    val viewTarget: Point2 = Point2(0.0, 0.0)
 ) : CadEntity() {
     override fun withLayer(name: String) = copy(layer = name)
     override fun withColor(aci: Int) = copy(colorAci = aci)
@@ -255,6 +269,21 @@ data class ViewportEntity(
     /** 纸面单位 / 模型单位 */
     val viewScale: Double
         get() = if (viewHeight > 1e-9 && height > 1e-9) height / viewHeight else 1.0
+
+    /**
+     * WCS 模型点 -> 纸面坐标。DXF 的 viewCenter 是 DCS，不是 WCS；
+     * 必须先将 (model - viewTarget) 按 view twist 旋转，再减去 DCS 中心。
+     */
+    fun modelToPaperTransform(): Affine {
+        val k = viewScale
+        val c = kotlin.math.cos(rotationRad) * k
+        val s = kotlin.math.sin(rotationRad) * k
+        return Affine(
+            c, s, -s, c,
+            center.x - c * viewTarget.x + s * viewTarget.y - k * viewCenter.x,
+            center.y - s * viewTarget.x - c * viewTarget.y - k * viewCenter.y
+        )
+    }
 
     fun boundsBox(): Bounds = Bounds(
         center.x - width / 2.0, center.y - height / 2.0,
@@ -346,6 +375,9 @@ class CadDocument(
         if (layers.isEmpty()) layers["0"] = CadLayer("0")
     }
 
+    /** DXF STYLE table: case-insensitive style name -> original font metadata. */
+    val textStyles: LinkedHashMap<String, CadTextStyle> = LinkedHashMap()
+
     /** 块定义表：块名（大写）→ 定义。v1.0.13 起块参照按引用绘制，不再展开 */
     val blocks: LinkedHashMap<String, CadBlock> = LinkedHashMap()
 
@@ -364,6 +396,12 @@ class CadDocument(
      */
     var layoutMask: BooleanArray? = null
         private set
+
+    // fitBounds 在打开图纸时会被多处调用。仅对带 revision 的 EntityList 且未启用
+    // 布局过滤时缓存，避免对普通可变 MutableList 或可变布局掩码缓存过期结果。
+    private var fitBoundsCacheRevision: Int = -1
+    private var fitBoundsCache: Bounds? = null
+    private var fitBoundsCacheValid: Boolean = false
 
     /** 切换布局：null / 模型空间 -> 画全部；具名布局 -> 只留它的实体 */
     fun applyLayout(name: String?) {
@@ -434,6 +472,37 @@ class CadDocument(
      * 退回密集区，免得为了那一根线把整张图缩成一粒。
      */
     fun fitBounds(): Bounds? {
+        // EntityList 的增删替换会递增 revision；普通 MutableList 和布局掩码则不缓存，
+        // 避免缓存结果在无法追踪的修改后变旧。
+        val tracked = entities as? EntityList
+        val cacheable = tracked != null && layoutMask == null
+        if (cacheable && fitBoundsCacheValid && fitBoundsCacheRevision == tracked!!.revision) {
+            return fitBoundsCache
+        }
+
+        val result = calculateFitBounds()
+        if (cacheable) {
+            fitBoundsCache = result
+            fitBoundsCacheRevision = tracked!!.revision
+            fitBoundsCacheValid = true
+        }
+        return result
+    }
+
+    /** 使用空间索引已经计算好的逐图元包围盒，避免 fit-to-view 再调用 Geo.boundsOf。 */
+    fun fitBoundsFrom(entityBounds: List<Bounds?>): Bounds? {
+        val focus = focusBoundsFrom(entityBounds)
+        if (focus != null) return focus
+        val dense = robustContentBoundsFrom(entityBounds) ?: return null
+        val full = contentBoundsFrom(entityBounds) ?: return dense
+        val dw = max(dense.maxX - dense.minX, 1e-9)
+        val dh = max(dense.maxY - dense.minY, 1e-9)
+        val fw = full.maxX - full.minX
+        val fh = full.maxY - full.minY
+        return if (fw <= dw * 3.0 && fh <= dh * 3.0) full else dense
+    }
+
+    private fun calculateFitBounds(): Bounds? {
         val focus = focusBounds()
         if (focus != null) return focus
         val dense = robustContentBounds() ?: return null
@@ -462,12 +531,15 @@ class CadDocument(
      * 用两份真实图纸（39MB 保利 / 20MB 首开）和合成用例验证过：分别得到
      * 17,056×18,433 与 14,282×18,427；远处 x≈650 万那一簇和跨 1800 万的垃圾块都被排除。
      */
-    fun focusBounds(): Bounds? {
+    fun focusBounds(): Bounds? = focusBoundsFrom(null)
+
+    private fun focusBoundsFrom(precomputed: List<Bounds?>?): Bounds? {
         val all = ArrayList<Bounds>(entities.size)
         val keep = layoutMask
-        for ((i, e) in entities.withIndex()) {
+        for (i in entities.indices) {
             if (keep != null && !keep.getOrElse(i) { false }) continue
-            val b = Geo.boundsOf(e) ?: continue
+            val b = precomputed?.getOrNull(i) ?: if (precomputed == null) Geo.boundsOf(entities[i]) else null
+            if (b == null) continue
             if (!b.minX.isFinite() || !b.minY.isFinite() || !b.maxX.isFinite() || !b.maxY.isFinite()) continue
             all.add(b)
         }
@@ -540,13 +612,15 @@ class CadDocument(
     private fun spanOf(b: Bounds): Double =
         kotlin.math.hypot(b.maxX - b.minX, b.maxY - b.minY)
 
-    fun contentBounds(): Bounds? {
+    fun contentBounds(): Bounds? = contentBoundsFrom(null)
+
+    private fun contentBoundsFrom(precomputed: List<Bounds?>?): Bounds? {
         var b: Bounds? = null
         val keep = layoutMask
-        for ((i, e) in entities.withIndex()) {
+        for (i in entities.indices) {
             if (keep != null && !keep.getOrElse(i) { false }) continue
-            val eb = Geo.boundsOf(e) ?: continue
-            b = b?.union(eb) ?: eb
+            val eb = precomputed?.getOrNull(i) ?: if (precomputed == null) Geo.boundsOf(entities[i]) else null
+            b = b?.union(eb ?: continue) ?: eb
         }
         return b
     }
@@ -560,13 +634,15 @@ class CadDocument(
      * 取第 90 百分位离散半径 R，只保留 2R 以内的实体再求并集；
      * 若筛掉太多（保留不足 60%），说明就是拼排的多图框，退回全体包围盒。
      */
-    fun robustContentBounds(): Bounds? {
+    fun robustContentBounds(): Bounds? = robustContentBoundsFrom(null)
+
+    private fun robustContentBoundsFrom(precomputed: List<Bounds?>?): Bounds? {
         val all = ArrayList<Bounds>(entities.size)
         val keep = layoutMask
-        for ((i, e) in entities.withIndex()) {
+        for (i in entities.indices) {
             if (keep != null && !keep.getOrElse(i) { false }) continue
-            val b = Geo.boundsOf(e) ?: continue
-            all.add(b)
+            val b = precomputed?.getOrNull(i) ?: if (precomputed == null) Geo.boundsOf(entities[i]) else null
+            if (b != null) all.add(b)
         }
         if (all.isEmpty()) return null
         if (all.size <= 8) return all.reduce { a, b -> a.union(b) }
@@ -607,6 +683,7 @@ class CadDocument(
     fun deepCopy(): CadDocument {
         val d = CadDocument(LinkedHashMap(layers), ArrayList(entities), units, sourceName, sourceFormat)
         d.blocks.putAll(blocks)
+        d.textStyles.putAll(textStyles)
         d.modelMask = modelMask
         d.layouts.addAll(layouts)
         return d

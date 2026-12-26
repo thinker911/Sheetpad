@@ -6,6 +6,7 @@ import com.hongqi.cadtouch.model.CadBlock
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CadLayer
+import com.hongqi.cadtouch.model.CadTextStyle
 import com.hongqi.cadtouch.model.CadLayout
 import com.hongqi.cadtouch.model.CircleEntity
 import com.hongqi.cadtouch.model.Geo
@@ -24,6 +25,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.EOFException
 
 /**
  * 解析结果的紧凑二进制快照。
@@ -45,7 +47,7 @@ object CadBinary {
      *    v2 快照遇到块参照会写着实体数却一个字节都不写，读回来就少了所有块 ——
      *    表现为"大图第二次打开一片空白"，所以这里必须升版，让旧缓存全部失效。
      */
-    const val VERSION = 4
+    const val VERSION = 5
 
     private const val MAGIC = 0x53504231 // "SPB1"
 
@@ -75,6 +77,15 @@ object CadBinary {
                 out.writeBoolean(layer.visible)
                 out.writeBoolean(layer.locked)
                 out.writeFloat(layer.lineWeight)
+            }
+
+            // 文字样式是文字渲染的必要元数据，不能只保存 TextEntity.styleName。
+            out.writeInt(doc.textStyles.size)
+            doc.textStyles.values.forEach { style ->
+                out.writeString(style.name)
+                out.writeString(style.fontFile)
+                out.writeString(style.bigFontFile)
+                out.writeInt(style.flags)
             }
 
             out.writeInt(doc.layouts.size)
@@ -116,7 +127,7 @@ object CadBinary {
                 val name = input.readString()
 
                 val layers = LinkedHashMap<String, CadLayer>()
-                repeat(input.readInt()) {
+                repeat(input.readCount("图层数", 100_000)) {
                     val n = input.readString() ?: "0"
                     layers[n] = CadLayer(
                         name = n,
@@ -127,31 +138,48 @@ object CadBinary {
                     )
                 }
 
+                val textStyles = LinkedHashMap<String, CadTextStyle>()
+                repeat(input.readCount("文字样式数", 100_000)) {
+                    val styleName = input.readString() ?: ""
+                    val fontFile = input.readString().orEmpty()
+                    val bigFontFile = input.readString().orEmpty()
+                    val flags = input.readInt()
+                    if (styleName.isNotBlank()) {
+                        textStyles[styleName.uppercase()] = CadTextStyle(styleName, fontFile, bigFontFile, flags)
+                    }
+                }
+
                 val layouts = ArrayList<CadLayout>()
-                repeat(input.readInt().coerceAtLeast(0)) {
+                repeat(input.readCount("布局数", 100_000)) {
                     val layoutName = input.readString() ?: "模型空间"
                     val isModel = input.readBoolean()
                     val count = input.readInt()
-                    val indices = if (count >= 0) IntArray(count) { input.readInt() } else null
+                    val indices = when {
+                        count == -1 -> null
+                        count in 0..10_000_000 -> IntArray(count) { input.readInt() }
+                        else -> throw IOException("布局图元索引数异常：$count")
+                    }
                     layouts.add(CadLayout(layoutName, isModel, indices))
                 }
 
                 val rawBlocks = LinkedHashMap<String, List<CadEntity>>()
-                repeat(input.readInt().coerceAtLeast(0)) {
+                repeat(input.readCount("块定义数", 1_000_000)) {
                     val blockName = input.readString() ?: ""
-                    val n = input.readInt().coerceAtLeast(0)
+                    val n = input.readCount("块图元数")
                     val list = ArrayList<CadEntity>(n)
-                    repeat(n) { input.readEntity()?.let { e -> list.add(e) } }
+                    repeat(n) { list.add(input.readEntity() ?: throw EOFException("块图元数据不完整")) }
                     if (blockName.isNotEmpty()) rawBlocks[blockName.uppercase()] = list
                 }
 
-                val entities = ArrayList<CadEntity>(input.readInt().coerceAtLeast(0))
-                while (true) {
-                    val e = input.readEntity() ?: break
-                    entities.add(e)
+                val entityCount = input.readCount("顶层图元数")
+                val entities = ArrayList<CadEntity>(entityCount)
+                repeat(entityCount) {
+                    entities.add(input.readEntity() ?: throw EOFException("顶层图元数据不完整"))
                 }
+                if (input.read() != -1) throw IOException("二进制快照包含未识别的尾随数据")
 
                 CadDocument(layers, entities, units, name, format.orEmpty().ifBlank { "DXF" }).also { doc ->
+                    doc.textStyles.putAll(textStyles)
                     doc.layouts.addAll(layouts)
                     doc.ensureModelLayout()
                     resolveBlocks(doc, rawBlocks)
@@ -261,6 +289,9 @@ object CadBinary {
                 writeDouble(e.rotation)
                 writeDouble(e.widthFactor)
                 writeString(e.text)
+                writeDouble(e.boxWidth)
+                writeDouble(e.lineSpacing)
+                writeString(e.styleName)
             }
 
             is InsertEntity -> {
@@ -282,6 +313,7 @@ object CadBinary {
                 writePoint(e.viewCenter)
                 writeDouble(e.viewHeight)
                 writeDouble(e.rotationRad)
+                writePoint(e.viewTarget)
             }
         }
     }
@@ -298,7 +330,7 @@ object CadBinary {
             T_POINT -> PointEntity(layer, readPoint(), color, handle)
             T_POLYLINE -> {
                 val closed = readBoolean()
-                val n = readInt().coerceAtLeast(0)
+                val n = readCount("多段线顶点数")
                 val pts = ArrayList<Point2>(n)
                 repeat(n) { pts.add(readPoint()) }
                 PolylineEntity(layer, pts, closed, color, handle)
@@ -312,7 +344,10 @@ object CadBinary {
                 val wf = readDouble()
                 TextEntity(
                     layer, pos, height, readString().orEmpty(), rotation, color, handle,
-                    widthFactor = if (wf.isFinite() && wf > 0) wf else 1.0
+                    widthFactor = if (wf.isFinite() && wf > 0) wf else 1.0,
+                    boxWidth = readDouble().let { if (it.isFinite() && it > 0.0) it else 0.0 },
+                    lineSpacing = readDouble().let { if (it.isFinite() && it > 0.0) it else 1.0 },
+                    styleName = readString().orEmpty().ifBlank { "STANDARD" }
                 )
             }
             T_INSERT -> InsertEntity(
@@ -335,10 +370,17 @@ object CadBinary {
                 viewHeight = readDouble(),
                 rotationRad = readDouble(),
                 colorAci = color,
-                handle = handle
+                handle = handle,
+                viewTarget = readPoint()
             )
             else -> throw IOException("未知图元类型 $type")
         }
+    }
+
+    private fun DataInputStream.readCount(label: String, max: Int = 10_000_000): Int {
+        val count = readInt()
+        if (count < 0 || count > max) throw IOException("$label异常：$count")
+        return count
     }
 
     private fun DataOutputStream.writeString(value: String?) {

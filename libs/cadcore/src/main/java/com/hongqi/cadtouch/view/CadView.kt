@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.graphics.Path
 import android.graphics.RectF
 import android.util.AttributeSet
+import android.util.LruCache
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -31,6 +32,7 @@ import com.hongqi.cadtouch.model.TextEntity
 import com.hongqi.cadtouch.model.ViewportEntity
 import com.hongqi.cadtouch.render.AciColors
 import com.hongqi.cadtouch.render.CadRenderer
+import com.hongqi.cadtouch.render.CadFontResolver
 import com.hongqi.cadtouch.render.SpatialIndex
 import java.util.Locale
 import kotlin.math.abs
@@ -140,14 +142,32 @@ class CadView @JvmOverloads constructor(
      * 而且各家 ROM 的默认中文字宽字形各不相同，同一张图在小米/华为上排版能差一截。
      * 内置一份后：字形稳定、符号齐全。字体缺失时安静回落到系统字体。
      */
-    private val textTypeface: android.graphics.Typeface? = runCatching {
-        android.graphics.Typeface.createFromAsset(context.assets, "fonts/NotoSansCJKsc-Regular.subset.ttf")
-    }.getOrNull()
+    private val fontResolver = CadFontResolver(context)
+
+    // STYLE 名称与 Typeface 在同一份只读文档中稳定；避免每帧、每个文字实体
+    // 都重复 uppercase、查 STYLE 表并进入字体解析器。文档切换时清空，限制最多 128 种。
+    private var textTypefaceDocument: CadDocument? = null
+    private val textTypefaceCache = object : LinkedHashMap<String, android.graphics.Typeface>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, android.graphics.Typeface>
+        ): Boolean = size > 128
+    }
+
+    private fun textTypeface(d: CadDocument, styleName: String): android.graphics.Typeface {
+        if (textTypefaceDocument !== d) {
+            textTypefaceCache.clear()
+            textTypefaceDocument = d
+        }
+        val key = styleName.uppercase(Locale.ROOT)
+        return textTypefaceCache[key] ?: fontResolver.resolve(d.textStyles[key]).also {
+            textTypefaceCache[key] = it
+        }
+    }
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
-        textTypeface?.let { typeface = it }
+        typeface = fontResolver.resolve(null)
     }
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -168,6 +188,11 @@ class CadView @JvmOverloads constructor(
     private val measureTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#00E5FF")
         textSize = 34f
+    }
+    private val indexStatusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#B0BEC5")
+        textSize = 16f * resources.displayMetrics.scaledDensity
+        textAlign = Paint.Align.CENTER
     }
 
     private val touchSlop = 12f
@@ -244,23 +269,107 @@ class CadView @JvmOverloads constructor(
 
     private var spatial: SpatialIndex? = null
     private var spatialFor: CadDocument? = null
-    private var spatialRevision = -1
+    private var spatialRevision = Long.MIN_VALUE
+    private var pendingSpatialFor: CadDocument? = null
+    private var pendingSpatialRevision = Long.MIN_VALUE
+    private var spatialEpoch = 0L
+    // 首次打开时等后台索引完成，再用索引内的 bounds 计算初始视口，避免 UI 线程重复扫描。 
+    private var fitWhenSpatialReady = false
 
-    /** 索引版本号取自 EntityList.revision，任何增删替换都会自动触发重建 */
+    // 二进制缓存反序列化会得到普通 ArrayList；没有 EntityList.revision 时也必须能建索引。
+    // epoch 在换文档/显式失效时递增，覆盖普通列表及布局切换。
+    private fun currentSpatialRevision(d: CadDocument): Long =
+        (((d.entities as? EntityList)?.revision?.toLong() ?: 0L) shl 32) xor
+            (spatialEpoch and 0xFFFF_FFFFL)
+
     private fun indexOf(d: CadDocument): SpatialIndex {
-        val rev = (d.entities as? EntityList)?.revision ?: -1
+        val rev = currentSpatialRevision(d)
         val cur = spatial
-        if (cur != null && spatialFor === d && spatialRevision == rev && rev >= 0) return cur
-        val built = SpatialIndex(d.entities, d.contentBounds())
+        if (cur != null && spatialFor === d && spatialRevision == rev) return cur
+        // SpatialIndex already computes the union while caching per-entity bounds.
+        // Passing contentBounds() here would scan every entity twice on this synchronous fallback path.
+        val built = SpatialIndex(d.entities, null)
         spatial = built
         spatialFor = d
         spatialRevision = rev
         return built
     }
 
-    /** 图元增删改后调用，让索引失效 */
+    /**
+     * 绘制用空间索引放到后台构建，避免第一次 onDraw 同步计算所有实体包围盒。
+     * 构建期间显示准备提示，不在 UI 线程全量生成路径；索引就绪后绘制完整视口。
+     */
+    private fun requestSpatialIndex(d: CadDocument) {
+        val rev = currentSpatialRevision(d)
+        val current = spatial
+        if (current != null && spatialFor === d && spatialRevision == rev) return
+        if (pendingSpatialFor === d && pendingSpatialRevision == rev) return
+
+        // 在 UI 线程取得稳定快照；后台构建期间编辑不会并发修改这份列表。
+        val snapshot = ArrayList(d.entities)
+        pendingSpatialFor = d
+        pendingSpatialRevision = rev
+        Thread({
+            val built = runCatching { SpatialIndex(snapshot, null) }.getOrNull()
+            post {
+                if (pendingSpatialFor === d && pendingSpatialRevision == rev) {
+                    pendingSpatialFor = null
+                    pendingSpatialRevision = Long.MIN_VALUE
+                }
+                val latestRev = currentSpatialRevision(d)
+                if (built != null && doc === d && latestRev == rev) {
+                    spatial = built
+                    spatialFor = d
+                    spatialRevision = rev
+                    if (fitWhenSpatialReady) {
+                        fitWhenSpatialReady = false
+                        fitToView()
+                    }
+                    invalidate()
+                } else if (doc === d && latestRev == rev && fitWhenSpatialReady) {
+                    // 索引构建失败时仍保证可用：退回原有完整 bounds 计算路径。
+                    fitWhenSpatialReady = false
+                    fitToView()
+                } else if (doc === d && latestRev != rev) {
+                    requestSpatialIndex(d)
+                }
+            }
+        }, "CadSpatialIndex").apply { isDaemon = true }.start()
+    }
+
+    private fun drawingIndexOf(d: CadDocument): SpatialIndex? {
+        val rev = currentSpatialRevision(d)
+        val current = spatial
+        if (current != null && spatialFor === d && spatialRevision == rev) return current
+        requestSpatialIndex(d)
+        return null
+    }
+
+    /**
+     * 模型空间子集依赖实体列表及 modelMask。图元增删改后必须与顶层空间索引
+     * 一起失效，不能只按 BooleanArray 引用判断（掩码可能原地更新）。
+     * generation 使旧后台任务的结果无法覆盖新文档/新实体快照。
+     */
+    private fun invalidateModelSubset() {
+        modelIndexGeneration++
+        modelList = null
+        modelIndex = null
+        modelFor = null
+        modelMaskRef = null
+        modelIndexBuilding = false
+        modelIndexFailed = false
+    }
+
+    /** 图元增删改后调用，让索引失效并异步重建。 */
     fun invalidateIndex() {
+        spatialEpoch++
         spatial = null
+        spatialFor = null
+        spatialRevision = Long.MIN_VALUE
+        pendingSpatialFor = null
+        pendingSpatialRevision = Long.MIN_VALUE
+        invalidateModelSubset()
+        doc?.let(::requestSpatialIndex)
         renderer.invalidate()
         invalidate()
     }
@@ -278,10 +387,16 @@ class CadView @JvmOverloads constructor(
         maskRef = null
         maskSize = -1
         doc = newDoc
+        // 文档切换时释放旧块的路径/索引缓存，并使旧的模型视口后台任务失效。
+        blockVisuals.clear()
+        invalidateModelSubset()
+        spatialEpoch++
         spatial = null
         spatialFor = null
-        spatialRevision = -1
-        junkSpanValid = false
+        spatialRevision = Long.MIN_VALUE
+        pendingSpatialFor = null
+        pendingSpatialRevision = Long.MIN_VALUE
+        fitWhenSpatialReady = fit
         renderer.invalidate()
         undoStack.clear()
         redoStack.clear()
@@ -289,8 +404,10 @@ class CadView @JvmOverloads constructor(
         draft.clear()
         measurePoints.clear()
         setSelected(null)
-        renderer.setOrigin(newDoc.contentBounds()?.center ?: Point2(0.0, 0.0))
-        if (fit) post { fitToView() }
+        if (!fit) {
+            renderer.setOrigin(newDoc.contentBounds()?.center ?: Point2(0.0, 0.0))
+        }
+        requestSpatialIndex(newDoc)
         invalidate()
         notifyStatus()
     }
@@ -315,7 +432,6 @@ class CadView @JvmOverloads constructor(
         val d = doc ?: return
         activeLayoutName = name
         d.applyLayout(name)
-        junkSpanValid = false
         dropGestureSnapshot()
         maskLookup = null
         maskRef = null
@@ -323,7 +439,6 @@ class CadView @JvmOverloads constructor(
         invalidateIndex()
         setSelected(null)
         measurePoints.clear()
-        renderer.setOrigin(d.contentBounds()?.center ?: Point2(0.0, 0.0))
         renderer.invalidate()
         fitToView()
         invalidate()
@@ -331,7 +446,17 @@ class CadView @JvmOverloads constructor(
 
     fun fitToView() {
         val d = doc
-        val b = d?.fitBounds()
+        val rev = d?.let(::currentSpatialRevision)
+        val readyIndex = if (d != null && spatialFor === d && spatialRevision == rev) spatial else null
+        if (fitWhenSpatialReady && d != null && readyIndex == null) {
+            requestSpatialIndex(d)
+            return
+        }
+        val b = if (d == null) null else if (readyIndex != null) {
+            d.fitBoundsFrom(readyIndex.boundsSnapshot())
+        } else {
+            d.fitBounds()
+        }
         if (b == null || width == 0 || height == 0) {
             // 视图还没测量出来，等 onSizeChanged 再自适应
             scale = 1.0
@@ -527,18 +652,22 @@ class CadView @JvmOverloads constructor(
 
         val d = doc
         if (d != null) {
-            ensureJunkSpan(d)
             textBuffer.clear()
-            textCells.clear()
             canvas.save()
             canvas.translate(offsetX, offsetY)
             canvas.scale(scale.toFloat(), -scale.toFloat())
-            drawTopLevel(canvas, d)
-            drawDraft(canvas)
-            drawOpPreview(canvas)
+            val indexed = drawTopLevel(canvas, d)
+            if (indexed) {
+                drawDraft(canvas)
+                drawOpPreview(canvas)
+            }
             canvas.restore()
-            drawTexts(canvas)
-            drawSelectionOverlay(canvas)
+            if (indexed) {
+                drawTexts(canvas)
+                drawSelectionOverlay(canvas)
+            } else {
+                canvas.drawText("正在准备图纸索引…", width / 2f, height / 2f, indexStatusPaint)
+            }
         }
 
         drawMeasure(canvas)
@@ -633,8 +762,38 @@ class CadView @JvmOverloads constructor(
      * 自己的空间索引（大块局部放大时靠它把没进视野的图元剔掉，索引按需构建）。
      */
     private class BlockVisual(val block: CadBlock, val renderer: CadRenderer, val origin: Point2) {
-        private var idx: SpatialIndex? = null
-        fun index(): SpatialIndex = idx ?: SpatialIndex(block.entities, block.bounds).also { idx = it }
+        @Volatile var idx: SpatialIndex? = null
+        @Volatile var building: Boolean = false
+        @Volatile var failed: Boolean = false
+    }
+
+    /**
+     * 块索引不能在 onDraw 中同步构建：大型符号块会把首次绘制卡在 UI 线程。
+     * 构建使用 UI 线程复制的实体快照；未就绪时仍完整遍历块实体，索引完成后请求重绘。
+     */
+    private fun requestBlockIndex(d: CadDocument, visual: BlockVisual, key: String) {
+        if (visual.idx != null || visual.building || visual.failed) return
+        synchronized(visual) {
+            if (visual.idx != null || visual.building || visual.failed) return
+            visual.building = true
+        }
+        val snapshot = ArrayList(visual.block.entities)
+        Thread({
+            val built = runCatching { SpatialIndex(snapshot, visual.block.bounds) }.getOrNull()
+            post {
+                visual.building = false
+                val current = d.blocks[key]
+                if (doc === d && current === visual.block && blockVisuals[key] === visual) {
+                    if (built != null) {
+                        visual.idx = built
+                        invalidate()
+                    } else {
+                        // 失败后保持完整线性绘制，避免每次 onDraw 都重复启动失败任务。
+                        visual.failed = true
+                    }
+                }
+            }
+        }, "CadBlockIndex").apply { isDaemon = true }.start()
     }
 
     /** 只留最近用到的 8 块：块定义的索引与路径都很贵，全缓存会吃光内存 */
@@ -666,41 +825,94 @@ class CadView @JvmOverloads constructor(
         /** MTEXT 折行宽度（屏幕像素），0 = 不折行 */
         val boxWidthPx: Float,
         /** MTEXT 行距系数（组码 43，1.0 = 单倍；读进来时已做合理性过滤） */
-        val lineSpacing: Float
+        val lineSpacing: Float,
+        val typeface: android.graphics.Typeface
     )
 
     private val textBuffer = ArrayList<TextDraw>(256)
 
     /**
-     * 文字去重的像素格（v1.0.16）。
-     *
-     * 老做法是"超过 5000 条就只收 ≥6px 的大字"，结果整页缩小时小字被整批丢掉，
-     * 用户看到的是"表格里有字框却没字"。改成按屏幕 4px 网格去重：
-     * 同一格里挤着的多条文字本来也读不出来，只留第一条。
+     * MTEXT layout is independent of canvas position/rotation, but depends on the
+     * actual raster size, font and reference width. Keep a bounded LRU so pan/zoom
+     * redraws do not repeat String.lines(), font measurement and greedy wrapping.
      */
-    private val textCells = HashSet<Long>(8192)
+    private data class TextLayoutKey(
+        val text: String,
+        val limitBits: Int,
+        val textSizeBits: Int,
+        val typeface: android.graphics.Typeface
+    )
+
+    private val textLayoutCache = object : LruCache<TextLayoutKey, List<String>>(512 * 1024) {
+        override fun sizeOf(key: TextLayoutKey, value: List<String>): Int =
+            max(1, key.text.length + value.sumOf { it.length })
+    }
 
     /** 模型空间子集：布局页把模型按视口比例投影进图纸时用 */
     private var modelList: List<CadEntity>? = null
     private var modelIndex: SpatialIndex? = null
     private var modelFor: CadDocument? = null
     private var modelMaskRef: BooleanArray? = null
+    @Volatile private var modelIndexBuilding = false
+    @Volatile private var modelIndexFailed = false
+    private var modelIndexGeneration = 0
 
-    private fun modelSubset(d: CadDocument): Pair<List<CadEntity>, SpatialIndex>? {
+    /**
+     * 布局视口使用的模型空间子集与索引在后台准备，避免切换布局时于 onDraw
+     * 同步扫描整份模型。准备期间暂不绘制该视口模型；成功后触发重绘。
+     */
+    private fun modelSubset(d: CadDocument): Pair<List<CadEntity>, SpatialIndex?>? {
         val mask = d.modelMask ?: return null
         val cached = modelList
-        val cachedIndex = modelIndex
-        if (cached != null && cachedIndex != null && modelFor === d && modelMaskRef === mask) {
-            return cached to cachedIndex
+        if (cached != null && modelFor === d && modelMaskRef === mask) {
+            // 索引失败时仍返回完整模型子集；drawGroup 会线性绘制全部实体，
+            // 只牺牲该视口的裁剪性能，不以空白视口或丢图元作为失败回退。
+            return cached to modelIndex
         }
-        val list = ArrayList<CadEntity>(d.entities.size)
-        for ((i, e) in d.entities.withIndex()) if (mask.getOrElse(i) { false }) list.add(e)
-        val index = SpatialIndex(list, null)
-        modelList = list
-        modelIndex = index
-        modelFor = d
-        modelMaskRef = mask
-        return list to index
+        if (modelFor !== d || modelMaskRef !== mask) {
+            modelFor = d
+            modelMaskRef = mask
+            modelList = null
+            modelIndex = null
+            modelIndexFailed = false
+            modelIndexBuilding = false
+            modelIndexGeneration++
+        }
+        if (modelIndexBuilding || modelIndexFailed) return null
+        synchronized(this) {
+            if (modelIndexBuilding || modelIndexFailed) return null
+            modelIndexBuilding = true
+        }
+        val generation = modelIndexGeneration
+        Thread({
+            // 先独立生成完整模型子集，再尝试建立空间索引。索引构建失败不应丢掉
+            // 已经筛出的完整实体列表；UI 线程可用 drawGroup 的线性路径完整绘制。
+            val list = runCatching {
+                ArrayList<CadEntity>().also { subset ->
+                    for (i in d.entities.indices) {
+                        if (mask.getOrElse(i) { false }) subset.add(d.entities[i])
+                    }
+                }
+            }.getOrNull()
+            val builtIndex = list?.let { entities ->
+                runCatching { SpatialIndex(entities, null) }.getOrNull()
+            }
+            post {
+                if (modelIndexGeneration == generation) modelIndexBuilding = false
+                if (modelIndexGeneration == generation && doc === d && d.modelMask === mask && modelFor === d && modelMaskRef === mask) {
+                    if (list != null) {
+                        modelList = list
+                        modelIndex = builtIndex
+                        modelIndexFailed = builtIndex == null
+                        invalidate()
+                    } else {
+                        // 子集本身无法生成（例如内存不足）时避免每帧重复启动任务。
+                        modelIndexFailed = true
+                    }
+                }
+            }
+        }, "CadModelViewportIndex").apply { isDaemon = true }.start()
+        return null
     }
 
     private val groupMatrix = android.graphics.Matrix()
@@ -712,31 +924,6 @@ class CadView @JvmOverloads constructor(
      * 单个块的外框就横跨上千万单位，它们的边线会横穿整个屏幕——用户看到的"扇形长线"。
      * 这类东西既不该参与适应屏幕，也不该画出来。
      */
-    private fun spanOf(b: Bounds): Double = kotlin.math.hypot(b.maxX - b.minX, b.maxY - b.minY)
-
-    /** 外框体量超过整张图主体对角线的这么多倍，就按垃圾几何处理 */
-    private val junkSpanFactor = 8.0
-
-    /**
-     * 判垃圾的体量阈值：整张图主体对角线 × 8，文档/布局变化后重算一次。
-     *
-     * 不能拿当前视图对角线当尺子：放大到局部时，一条正常的长边线也会超过 8 倍视图，
-     * 于是画面越放大越"缺线"。阈值必须与缩放无关。
-     */
-    private var junkSpan = 0.0
-    private var junkSpanValid = false
-
-    private fun ensureJunkSpan(d: CadDocument): Double {
-        if (junkSpanValid) return junkSpan
-        val b = d.fitBounds() ?: d.contentBounds()
-        val diag = if (b == null) 0.0 else spanOf(b)
-        junkSpan = if (diag > 0 && diag.isFinite()) diag * junkSpanFactor else 0.0
-        junkSpanValid = true
-        return junkSpan
-    }
-
-    private fun isJunkSpan(b: Bounds): Boolean = junkSpan > 0.0 && spanOf(b) > junkSpan
-
     private fun worldViewBounds(): Bounds {
         val vr = visibleWorldRect()
         return SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
@@ -790,13 +977,7 @@ class CadView @JvmOverloads constructor(
             val layer = d.layerOf(e.layer)
             if (!layer.visible) return
             // 体量离谱的垃圾几何不画（v1.0.16）：它们的边线会横穿整个屏幕
-            if (b != null && isJunkSpan(b)) return
-            // 亚像素剔除：整条图元在屏幕上不到 0.7px，画了也只是一粒灰，直接跳过
-            if (b != null && e !is TextEntity && e !is PointEntity) {
-                val wpx = (b.maxX - b.minX) * unit
-                val hpx = (b.maxY - b.minY) * unit
-                if (max(wpx, hpx) < 0.7f) return
-            }
+// 合法的超长线、细线也可能是图纸内容；由视口索引和 Canvas 裁剪控制绘制范围，不能按尺寸静默丢弃。
             when (e) {
                 is TextEntity -> {
                     val worldScale = toWorld.scaleY
@@ -809,18 +990,9 @@ class CadView @JvmOverloads constructor(
                     // v1.0.33：上限从 4000px 提到 200000px。
                     // 原来放大到一定程度 sizePx 越过 4000，整页文字会集体消失（用户反馈"再放大就没了"）。
                     // 真的要防的是 NaN / 无穷，不是"字大"。
-                    if (sizePx >= 1.2f && sizePx <= 200000f && textBuffer.size < 12000) {
+                    if (sizePx > 0f && sizePx.isFinite() && sizePx <= 200000f) {
                         val wp = toWorld.apply(e.position)
-                        val cellX = (worldToScreenX(wp.x) / 4f).toInt()
-                        val cellY = (worldToScreenY(wp.y) / 4f).toInt()
-                        val sizeBucket = (sizePx * 0.5f).toInt()
-                        // v1.0.31：去重键带上文本内容。原来只按 4px 像素格 + 字号桶去重，
-                        // 说明文字密排时相邻两行只差 3px，第二行直接被当成重复丢了——
-                        // 用户看到的"缺行、串行"。内容不同就不算重复。
-                        val cellKey = (cellX.toLong() shl 40) xor
-                            ((cellY.toLong() and 0xFFFFF) shl 20) xor sizeBucket.toLong() xor
-                            (e.text.hashCode().toLong() shl 4)
-                        if (!textCells.add(cellKey)) return
+                        // 不按屏幕像素格去重：同位置的重复标注也可能是源图纸中的独立实体。
                         textBuffer.add(
                             TextDraw(
                                 e, wp.x, wp.y,
@@ -833,7 +1005,8 @@ class CadView @JvmOverloads constructor(
                                 }).toFloat().coerceIn(0.05f, 10f),
                                 // MTEXT 参考矩形宽度换算成屏幕像素：有宽度就按它折行
                                 (e.boxWidth * abs(toWorld.scaleX) * scale).toFloat(),
-                                e.lineSpacing.toFloat().coerceIn(0.7f, 2.2f)
+                                e.lineSpacing.toFloat().coerceIn(0.7f, 2.2f),
+                                textTypeface(d, e.styleName)
                             )
                         )
                     }
@@ -874,11 +1047,14 @@ class CadView @JvmOverloads constructor(
     }
 
     /** 顶层：模型空间 / 纸面布局的图元 */
-    private fun drawTopLevel(canvas: Canvas, d: CadDocument) {
+    private fun drawTopLevel(canvas: Canvas, d: CadDocument): Boolean {
+        // 索引未完成时不在 UI 线程全量遍历并生成所有路径；索引完成后一次绘制完整视口。
+        val index = drawingIndexOf(d) ?: return false
         drawGroup(
-            canvas, d, d.entities, indexOf(d), renderer, renderer.origin,
+            canvas, d, d.entities, index, renderer, renderer.origin,
             Affine.IDENTITY, worldViewBounds(), applyLayoutMask = true, depth = 0, clipWorld = null
         )
+        return true
     }
 
     /** 块参照：按矩阵进入块内空间，整块都在视野里就顺序画，否则走块内索引剔除 */
@@ -898,13 +1074,16 @@ class CadView @JvmOverloads constructor(
         // v1.0.16 曾在这里整块跳掉"外框跨度超过全图 8 倍"的块参照。
         // v1.0.17：真实施工图里有些正常块（天花灯具、图例）内部混了几条远处脏线，
         // 整块跳掉等于把有效符号一起删了——用户看到的"图纸显示不完整"。改成只跳过
-        // 离谱的**块内图元**（drawGroup 里的 isJunkSpan 已经按世界尺度判过一次），
-        // 块本身照画；真正横跨上千万的垃圾块由"进视野但一像素都没落在图上"自然排除。
+        // 块参照不按整体跨度过滤，块内实体由空间索引与屏幕裁剪控制，避免误删合法内容。
         val fully = worldBox.minX >= worldView.minX && worldBox.maxX <= worldView.maxX &&
             worldBox.minY >= worldView.minY && worldBox.maxY <= worldView.maxY
+        val blockIndex = if (fully) null else visual.idx ?: run {
+            requestBlockIndex(d, visual, ins.blockName.uppercase())
+            null
+        }
         drawGroup(
             canvas, d, visual.block.entities,
-            if (fully) null else visual.index(),
+            blockIndex,
             visual.renderer, visual.origin, toWorld, worldView,
             applyLayoutMask = false, depth = depth + 1, clipWorld = null
         )
@@ -919,11 +1098,8 @@ class CadView @JvmOverloads constructor(
         val k = vp.viewScale
         if (k <= 0 || !k.isFinite()) return
         val subset = modelSubset(d) ?: return
-        val toWorld = Affine(
-            k, 0.0, 0.0, k,
-            vp.center.x - vp.viewCenter.x * k,
-            vp.center.y - vp.viewCenter.y * k
-        )
+        // 统一由 ViewportEntity 处理 WCS 目标点、DCS 中心和扭转角，避免远离原点时错位。
+        val toWorld = vp.modelToPaperTransform()
         val clip = vp.boundsBox()
         drawGroup(
             canvas, d, subset.first, subset.second, renderer, renderer.origin,
@@ -954,13 +1130,22 @@ class CadView @JvmOverloads constructor(
             }
             textPaint.textSize = t.sizePx
             textPaint.color = t.color
-            // MTEXT 的 \P 已是换行：一行一画，别当一条长串画出去（那就是"文字太长、顶穿表框"）
-            // v1.0.17：MTEXT 自带参考矩形宽度时按宽度再折一道，长段落不再一条长线冲出图框
-            val rawLines = t.text.lines
-            val lines = if (t.boxWidthPx > 8f) {
-                val limit = t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f)
-                rawLines.flatMap { wrapToWidth(it, limit) }
-            } else rawLines
+            textPaint.typeface = t.typeface
+            // MTEXT 的 \P 已是换行。缓存键包含文字、实际字号、字体和折行宽度；
+            // 缩放/字体/宽度变化会自然生成新项，不会复用错误排版。
+            val limit = if (t.boxWidthPx > 8f)
+                t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f) else 0f
+            val layoutKey = TextLayoutKey(
+                t.text, limit.toBits(), t.sizePx.toBits(), t.typeface
+            )
+            val lines = textLayoutCache.get(layoutKey) ?: run {
+                val rawLines = t.text.lines
+                val computed = if (limit > 0f) {
+                    rawLines.flatMap { wrapToWidth(it, limit) }
+                } else rawLines
+                textLayoutCache.put(layoutKey, computed)
+                computed
+            }
             // v1.0.34：字特别大时不要直接设超大 textSize。
             // Skia 对字形栅格化有尺寸上限，超了整段文字就是"画不出来"（用户反馈"再放大就没了"）。
             // 做法：字号最多按 220px 栅格化，再用 canvas.scale 放大到实际大小——屏幕效果一致，字形永远小。
@@ -979,18 +1164,19 @@ class CadView @JvmOverloads constructor(
                 canvas.save()
                 canvas.rotate(-t.rotDeg, bx, by)
             }
+            val scaleTextWidth = abs(t.widthFactor - 1f) > 0.01f
+            if (scaleTextWidth) {
+                // 只缩放 X 轴，缩放中心的 Y 坐标不影响结果；整段文字共用一次画布变换，
+                // 避免每一行都 save/scale/restore。
+                canvas.save()
+                canvas.scale(t.widthFactor, 1f, bx, by)
+            }
             for ((i, line) in lines.withIndex()) {
                 if (line.isEmpty()) continue
                 val ly = by + i * lineStep / k
-                if (abs(t.widthFactor - 1f) > 0.01f) {
-                    canvas.save()
-                    canvas.scale(t.widthFactor, 1f, bx, ly)
-                    canvas.drawText(line, bx, ly, textPaint)
-                    canvas.restore()
-                } else {
-                    canvas.drawText(line, bx, ly, textPaint)
-                }
+                canvas.drawText(line, bx, ly, textPaint)
             }
+            if (scaleTextWidth) canvas.restore()
             if (rotated) canvas.restore()
             if (k > 1f) canvas.restore()
             if (clip != null) canvas.restore()
@@ -1286,7 +1472,8 @@ class CadView @JvmOverloads constructor(
         val d = doc ?: return null
         val tol = 16.0 / scale
         val acc = SnapAcc(null, tol)
-        collectSnap(d, indexOf(d), d.entities, Affine.IDENTITY, world, tol, acc, 0, true)
+        val index = drawingIndexOf(d) ?: return null
+        collectSnap(d, index, d.entities, Affine.IDENTITY, world, tol, acc, 0, true)
         return acc.best
     }
 
@@ -1313,8 +1500,14 @@ class CadView @JvmOverloads constructor(
             if (applyLayoutMask && !allowed(d, e)) return@forEachIn
             if (e is InsertEntity) {
                 val visual = visualOf(d, e.blockName) ?: return@forEachIn
+                // Object snapping must not synchronously build a large block index on the UI thread.
+                // The draw path owns the same background build; retry snapping on the next pointer move.
+                val blockIndex = visual.idx ?: run {
+                    requestBlockIndex(d, visual, e.blockName.uppercase())
+                    return@forEachIn
+                }
                 collectSnap(
-                    d, visual.index(), visual.block.entities, toWorld.compose(e.matrix),
+                    d, blockIndex, visual.block.entities, toWorld.compose(e.matrix),
                     world, tolWorld, acc, depth + 1, false
                 )
                 return@forEachIn

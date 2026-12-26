@@ -2,6 +2,7 @@ package com.hongqi.cadtouch.render
 
 import android.graphics.Paint
 import android.graphics.Path
+import android.util.LruCache
 import com.hongqi.cadtouch.model.ArcEntity
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CircleEntity
@@ -17,11 +18,51 @@ import java.util.IdentityHashMap
 /**
  * 图元路径构建与缓存。
  * 路径坐标以 (origin) 为原点，避免大坐标（如大地坐标 3000000+）在 float 上丢精度。
- * 缓存基于对象身份（IdentityHashMap）：图元不可变，身份稳定，编辑后新对象自然失效。
+ * 缓存基于对象身份：图元不可变，身份稳定，编辑后新对象自然失效。
  */
 class CadRenderer {
 
-    private val cache = IdentityHashMap<CadEntity, Path>()
+    /**
+     * Path 对象包含 native 图形内存。不能随用户平移而无限累积整张图纸的路径；
+     * 用图元身份作为 key，按几何复杂度估算成本，限制最近使用的路径缓存。
+     * 淘汰只丢弃派生 Path，不影响原始图元、空间索引或图纸显示完整性。
+     */
+    private class IdentityKey(val entity: CadEntity) {
+        override fun equals(other: Any?): Boolean =
+            other is IdentityKey && entity === other.entity
+
+        override fun hashCode(): Int = System.identityHashCode(entity)
+    }
+
+    // Keep one reusable wrapper per cached entity so a hot redraw does not allocate a key each frame.
+    private val identityKeys = IdentityHashMap<CadEntity, IdentityKey>()
+
+    private val cache = object : LruCache<IdentityKey, Path>(16 * 1024 * 1024) {
+        override fun sizeOf(key: IdentityKey, value: Path): Int =
+            estimatedPathBytes(key.entity)
+
+        override fun entryRemoved(
+            evicted: Boolean,
+            key: IdentityKey,
+            oldValue: Path,
+            newValue: Path?
+        ) {
+            if (newValue == null && identityKeys[key.entity] === key) {
+                identityKeys.remove(key.entity)
+            }
+        }
+    }
+
+    private fun estimatedPathBytes(entity: CadEntity): Int {
+        val bytes = when (entity) {
+            is PolylineEntity -> 128L + entity.points.size.toLong() * 32L
+            is LineEntity, is PointEntity -> 192L
+            is CircleEntity, is ArcEntity -> 256L
+            is ViewportEntity -> 320L
+            else -> 128L
+        }
+        return bytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
 
     var origin: Point2 = Point2(0.0, 0.0)
         private set
@@ -29,17 +70,19 @@ class CadRenderer {
     fun setOrigin(o: Point2) {
         if (o.x == origin.x && o.y == origin.y) return
         origin = o
-        cache.clear()
+        cache.evictAll()
     }
 
     fun invalidate() {
-        cache.clear()
+        cache.evictAll()
     }
 
     fun pathFor(e: CadEntity): Path? {
-        cache[e]?.let { return it }
+        val key = identityKeys[e]
+        if (key != null) cache.get(key)?.let { return it }
         val p = build(e) ?: return null
-        cache[e] = p
+        val cacheKey = key ?: IdentityKey(e).also { identityKeys[e] = it }
+        cache.put(cacheKey, p)
         return p
     }
 
