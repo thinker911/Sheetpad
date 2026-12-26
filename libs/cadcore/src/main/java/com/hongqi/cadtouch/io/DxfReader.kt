@@ -1039,9 +1039,11 @@ class DxfReader {
                         center = Point2(d(10), d(20)),
                         width = w,
                         height = h,
+                        // group 12/22 是 DCS 视图中心；group 17/27 是 WCS 目标点。
                         viewCenter = Point2(d(12), d(22)),
                         viewHeight = d(45),
                         rotationRad = Math.toRadians(d(51)),
+                        viewTarget = Point2(d(17), d(27)),
                         colorAci = colorAci,
                         handle = handle
                     )
