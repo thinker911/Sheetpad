@@ -360,6 +360,8 @@ class WebDwgShellActivity : ComponentActivity() {
                         onPickLayout = { picked ->
                             val actual = if (picked == "模型") "Model" else picked
                             activeLayout = actual
+                            measure = false
+                            evalString("window.Sheetpad?.clearMeasure?.()")
                             panel = 0
                             evalString(
                                 "window.Sheetpad?.setLayout?.(${JSONObject.quote(actual)})"
@@ -1660,6 +1662,8 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     current = activeLayout ?: loaded.layouts.firstOrNull()?.name ?: "模型空间",
                     onPick = { layoutName ->
                         activeLayout = layoutName
+                        measure = false
+                        cadView?.clearMeasure()
                         cadView?.setActiveLayout(layoutName)
                         panel = 0
                         note = "已切到「$layoutName」"
@@ -2380,6 +2384,8 @@ private fun WebDwgScreen(path: String, name: String, onBack: () -> Unit) {
                             val actual = labels.entries.firstOrNull { it.value == pickedLabel }?.key
                                 ?: pickedLabel
                             activeLayout = actual
+                            measure = false
+                            evalString("window.Sheetpad?.clearMeasure?.()")
                             panel = 0
                             evalString(
                                 "window.Sheetpad?.setLayout?.(${JSONObject.quote(actual)})"
