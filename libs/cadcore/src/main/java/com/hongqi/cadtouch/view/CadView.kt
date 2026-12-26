@@ -252,6 +252,8 @@ class CadView @JvmOverloads constructor(
     private var pendingSpatialFor: CadDocument? = null
     private var pendingSpatialRevision = Long.MIN_VALUE
     private var spatialEpoch = 0L
+    // 首次打开时等后台索引完成，再用索引内的 bounds 计算初始视口，避免 UI 线程重复扫描。 
+    private var fitWhenSpatialReady = false
 
     // 二进制缓存反序列化会得到普通 ArrayList；没有 EntityList.revision 时也必须能建索引。
     // epoch 在换文档/显式失效时递增，覆盖普通列表及布局切换。
@@ -298,7 +300,15 @@ class CadView @JvmOverloads constructor(
                     spatial = built
                     spatialFor = d
                     spatialRevision = rev
+                    if (fitWhenSpatialReady) {
+                        fitWhenSpatialReady = false
+                        fitToView()
+                    }
                     invalidate()
+                } else if (doc === d && latestRev == rev && fitWhenSpatialReady) {
+                    // 索引构建失败时仍保证可用：退回原有完整 bounds 计算路径。
+                    fitWhenSpatialReady = false
+                    fitToView()
                 } else if (doc === d && latestRev != rev) {
                     requestSpatialIndex(d)
                 }
@@ -346,6 +356,7 @@ class CadView @JvmOverloads constructor(
         spatialRevision = Long.MIN_VALUE
         pendingSpatialFor = null
         pendingSpatialRevision = Long.MIN_VALUE
+        fitWhenSpatialReady = fit
         renderer.invalidate()
         undoStack.clear()
         redoStack.clear()
@@ -353,10 +364,7 @@ class CadView @JvmOverloads constructor(
         draft.clear()
         measurePoints.clear()
         setSelected(null)
-        if (fit) {
-            // fitToView 会计算并设置准确中心，避免这里先做一次重复的全量 contentBounds 扫描。
-            post { fitToView() }
-        } else {
+        if (!fit) {
             renderer.setOrigin(newDoc.contentBounds()?.center ?: Point2(0.0, 0.0))
         }
         requestSpatialIndex(newDoc)
@@ -398,7 +406,17 @@ class CadView @JvmOverloads constructor(
 
     fun fitToView() {
         val d = doc
-        val b = d?.fitBounds()
+        val rev = d?.let(::currentSpatialRevision)
+        val readyIndex = if (d != null && spatialFor === d && spatialRevision == rev) spatial else null
+        if (fitWhenSpatialReady && d != null && readyIndex == null) {
+            requestSpatialIndex(d)
+            return
+        }
+        val b = if (d == null) null else if (readyIndex != null) {
+            d.fitBoundsFrom(readyIndex.boundsSnapshot())
+        } else {
+            d.fitBounds()
+        }
         if (b == null || width == 0 || height == 0) {
             // 视图还没测量出来，等 onSizeChanged 再自适应
             scale = 1.0
