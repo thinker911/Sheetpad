@@ -83,6 +83,15 @@ data class Bounds(val minX: Double, val minY: Double, val maxX: Double, val maxY
 /**
  * 图层。colorAci 为 AutoCAD 颜色索引（1~255），visible/locked 与 DXF LAYER 表保持一致。
  */
+data class CadTextStyle(
+    val name: String,
+    /** DXF STYLE group 3: primary font file name (for example txt.shx or a TTF). */
+    val fontFile: String,
+    /** DXF STYLE group 4: optional big-font file name. */
+    val bigFontFile: String = "",
+    val flags: Int = 0
+)
+
 data class CadLayer(
     val name: String,
     val colorAci: Int = 7,
@@ -190,7 +199,9 @@ data class TextEntity(
      * v1.0.31：以前行距写死 1.55×字高，源图里压到 0.7 的密排说明会被画得过松、
      * 挤到隔壁栏；放到 1.3 的表格注记又会叠在一起。
      */
-    val lineSpacing: Double = 1.0
+    val lineSpacing: Double = 1.0,
+    /** DXF STYLE table name from group 7; retained for font resolution and diagnostics. */
+    val styleName: String = "STANDARD"
 ) : CadEntity() {
     override fun withLayer(name: String) = copy(layer = name)
     override fun withColor(aci: Int) = copy(colorAci = aci)
@@ -363,6 +374,9 @@ class CadDocument(
     init {
         if (layers.isEmpty()) layers["0"] = CadLayer("0")
     }
+
+    /** DXF STYLE table: case-insensitive style name -> original font metadata. */
+    val textStyles: LinkedHashMap<String, CadTextStyle> = LinkedHashMap()
 
     /** 块定义表：块名（大写）→ 定义。v1.0.13 起块参照按引用绘制，不再展开 */
     val blocks: LinkedHashMap<String, CadBlock> = LinkedHashMap()
@@ -625,6 +639,7 @@ class CadDocument(
     fun deepCopy(): CadDocument {
         val d = CadDocument(LinkedHashMap(layers), ArrayList(entities), units, sourceName, sourceFormat)
         d.blocks.putAll(blocks)
+        d.textStyles.putAll(textStyles)
         d.modelMask = modelMask
         d.layouts.addAll(layouts)
         return d
