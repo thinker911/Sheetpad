@@ -798,6 +798,7 @@ class CadView @JvmOverloads constructor(
     private var modelMaskRef: BooleanArray? = null
     @Volatile private var modelIndexBuilding = false
     @Volatile private var modelIndexFailed = false
+    private var modelIndexGeneration = 0
 
     /**
      * 布局视口使用的模型空间子集与索引在后台准备，避免切换布局时于 onDraw
@@ -817,12 +818,14 @@ class CadView @JvmOverloads constructor(
             modelIndex = null
             modelIndexFailed = false
             modelIndexBuilding = false
+            modelIndexGeneration++
         }
         if (modelIndexBuilding || modelIndexFailed) return null
         synchronized(this) {
             if (modelIndexBuilding || modelIndexFailed) return null
             modelIndexBuilding = true
         }
+        val generation = modelIndexGeneration
         Thread({
             val result = runCatching {
                 val list = ArrayList<CadEntity>()
@@ -832,8 +835,8 @@ class CadView @JvmOverloads constructor(
                 list to SpatialIndex(list, null)
             }.getOrNull()
             post {
-                modelIndexBuilding = false
-                if (doc === d && d.modelMask === mask && modelFor === d && modelMaskRef === mask) {
+                if (modelIndexGeneration == generation) modelIndexBuilding = false
+                if (modelIndexGeneration == generation && doc === d && d.modelMask === mask && modelFor === d && modelMaskRef === mask) {
                     if (result != null) {
                         modelList = result.first
                         modelIndex = result.second
