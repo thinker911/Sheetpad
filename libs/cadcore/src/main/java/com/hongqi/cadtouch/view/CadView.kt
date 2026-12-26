@@ -315,11 +315,12 @@ class CadView @JvmOverloads constructor(
 
     /** 图元增删改后调用，让索引失效并异步重建。 */
     fun invalidateIndex() {
+        spatialEpoch++
         spatial = null
         spatialFor = null
         spatialRevision = Long.MIN_VALUE
         pendingSpatialFor = null
-        pendingSpatialRevision = -1
+        pendingSpatialRevision = Long.MIN_VALUE
         doc?.let(::requestSpatialIndex)
         renderer.invalidate()
         invalidate()
@@ -338,9 +339,12 @@ class CadView @JvmOverloads constructor(
         maskRef = null
         maskSize = -1
         doc = newDoc
+        spatialEpoch++
         spatial = null
         spatialFor = null
-        spatialRevision = -1
+        spatialRevision = Long.MIN_VALUE
+        pendingSpatialFor = null
+        pendingSpatialRevision = Long.MIN_VALUE
         renderer.invalidate()
         undoStack.clear()
         redoStack.clear()
