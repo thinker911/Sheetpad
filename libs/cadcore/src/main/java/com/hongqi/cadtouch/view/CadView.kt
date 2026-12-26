@@ -364,7 +364,6 @@ class CadView @JvmOverloads constructor(
         val d = doc ?: return
         activeLayoutName = name
         d.applyLayout(name)
-        junkSpanValid = false
         dropGestureSnapshot()
         maskLookup = null
         maskRef = null
@@ -758,11 +757,6 @@ class CadView @JvmOverloads constructor(
      * 单个块的外框就横跨上千万单位，它们的边线会横穿整个屏幕——用户看到的"扇形长线"。
      * 这类东西既不该参与适应屏幕，也不该画出来。
      */
-    private fun spanOf(b: Bounds): Double = kotlin.math.hypot(b.maxX - b.minX, b.maxY - b.minY)
-
-    /** 外框体量超过整张图主体对角线的这么多倍，就按垃圾几何处理 */
-    private val junkSpanFactor = 8.0
-
     private fun worldViewBounds(): Bounds {
         val vr = visibleWorldRect()
         return SpatialIndex.viewport(vr.left, vr.top, vr.right, vr.bottom)
