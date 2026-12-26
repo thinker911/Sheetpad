@@ -63,7 +63,7 @@ class SpatialIndex(
 
         val counts = IntArray(cols * rows)
         val largeFlags = BooleanArray(n)
-        val largeCellThreshold = max(64, (cols * rows) / 8)
+        val largeCellThreshold = max(32, min(64, (cols * rows) / 1024))
         var largeCount = 0
         for (i in 0 until n) {
             val b = entityBounds[i] ?: continue
