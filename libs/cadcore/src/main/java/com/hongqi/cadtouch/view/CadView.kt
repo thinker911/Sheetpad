@@ -741,14 +741,6 @@ class CadView @JvmOverloads constructor(
 
     private val textBuffer = ArrayList<TextDraw>(256)
 
-    /**
-     * 文字去重的像素格（v1.0.16）。
-     *
-     * 老做法是"超过 5000 条就只收 ≥6px 的大字"，结果整页缩小时小字被整批丢掉，
-     * 用户看到的是"表格里有字框却没字"。改成按屏幕 4px 网格去重：
-     * 同一格里挤着的多条文字本来也读不出来，只留第一条。
-     */
-
     /** 模型空间子集：布局页把模型按视口比例投影进图纸时用 */
     private var modelList: List<CadEntity>? = null
     private var modelIndex: SpatialIndex? = null
