@@ -104,13 +104,6 @@ class CadFileIo {
         }
 
         if (isDwg) {
-            if (!CadBinBridge.isAvailable && !DwgBridge.isAvailable) {
-                throw IOException(
-                    "这台设备没能加载 DWG 解码库（LibreDWG），可能是 CPU 架构不在支持范围内。\n" +
-                        "本包内置 arm64-v8a 与 armeabi-v7a 两种；\n" +
-                        "临时办法：把图纸另存为 DXF 后再打开，其它功能不受影响。"
-                )
-            }
             // 第一优先：原生直写 CadBinary（DWG 在内存里解出图形，中间不落 113MB 文本）
             // v1.0.15：原生直写（CadBinBridge）自 v1.0.11 起就没跑通过——它的快照格式停在
             // VERSION=1、也不写布局段，读回来必然被判无效。与其白写一遍几十兆再丢掉，
@@ -144,6 +137,13 @@ class CadFileIo {
                 }
                 // 版本不符、截断或校验失败：删除坏快照，继续走原始完整解析链路。
                 runCatching { parsedCache.delete() }
+            }
+            if (!DwgBridge.isAvailable) {
+                throw IOException(
+                    "这台设备没能加载 DWG 解码库（LibreDWG），可能是 CPU 架构不在支持范围内。\n" +
+                        "本包内置 arm64-v8a 与 armeabi-v7a 两种；\n" +
+                        "临时办法：把图纸另存为 DXF 后再打开，其它功能不受影响。"
+                )
             }
             val cachedDxf = if (cacheKey != null && conversionCacheDir != null) {
                 File(conversionCacheDir, "$cacheKey.dxf").takeIf { it.isFile && it.length() > 0L }
