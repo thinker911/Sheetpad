@@ -241,13 +241,16 @@ data class ViewportEntity(
     val center: Point2,
     val width: Double,
     val height: Double,
-    /** 视口里看到的模型空间中心 */
+    /** 视口中心点，DXF group 12/22，属于 DCS 坐标 */
     val viewCenter: Point2 = Point2(0.0, 0.0),
     /** 视口高度对应的模型空间长度（0 表示没写，按 1:1 处理） */
     val viewHeight: Double = 0.0,
+    /** DXF group 51：视图扭转角（弧度） */
     val rotationRad: Double = 0.0,
     override val colorAci: Int = -1,
-    override val handle: String? = null
+    override val handle: String? = null,
+    /** DXF group 17/27：视图目标点，属于 WCS；放在末尾以兼容旧的位置参数调用 */
+    val viewTarget: Point2 = Point2(0.0, 0.0)
 ) : CadEntity() {
     override fun withLayer(name: String) = copy(layer = name)
     override fun withColor(aci: Int) = copy(colorAci = aci)
@@ -255,6 +258,21 @@ data class ViewportEntity(
     /** 纸面单位 / 模型单位 */
     val viewScale: Double
         get() = if (viewHeight > 1e-9 && height > 1e-9) height / viewHeight else 1.0
+
+    /**
+     * WCS 模型点 -> 纸面坐标。DXF 的 viewCenter 是 DCS，不是 WCS；
+     * 必须先将 (model - viewTarget) 按 view twist 旋转，再减去 DCS 中心。
+     */
+    fun modelToPaperTransform(): Affine {
+        val k = viewScale
+        val c = kotlin.math.cos(rotationRad) * k
+        val s = kotlin.math.sin(rotationRad) * k
+        return Affine(
+            c, s, -s, c,
+            center.x - c * viewTarget.x + s * viewTarget.y - k * viewCenter.x,
+            center.y - s * viewTarget.x - c * viewTarget.y - k * viewCenter.y
+        )
+    }
 
     fun boundsBox(): Bounds = Bounds(
         center.x - width / 2.0, center.y - height / 2.0,
