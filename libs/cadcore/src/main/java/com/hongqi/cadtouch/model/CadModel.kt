@@ -397,6 +397,12 @@ class CadDocument(
     var layoutMask: BooleanArray? = null
         private set
 
+    // fitBounds 在打开图纸时会被多处调用。仅对带 revision 的 EntityList 且未启用
+    // 布局过滤时缓存，避免对普通可变 MutableList 或可变布局掩码缓存过期结果。
+    private var fitBoundsCacheRevision: Int = -1
+    private var fitBoundsCache: Bounds? = null
+    private var fitBoundsCacheValid: Boolean = false
+
     /** 切换布局：null / 模型空间 -> 画全部；具名布局 -> 只留它的实体 */
     fun applyLayout(name: String?) {
         if (layouts.isEmpty()) {
@@ -466,6 +472,24 @@ class CadDocument(
      * 退回密集区，免得为了那一根线把整张图缩成一粒。
      */
     fun fitBounds(): Bounds? {
+        // EntityList 的增删替换会递增 revision；普通 MutableList 和布局掩码则不缓存，
+        // 避免缓存结果在无法追踪的修改后变旧。
+        val tracked = entities as? EntityList
+        val cacheable = tracked != null && layoutMask == null
+        if (cacheable && fitBoundsCacheValid && fitBoundsCacheRevision == tracked!!.revision) {
+            return fitBoundsCache
+        }
+
+        val result = calculateFitBounds()
+        if (cacheable) {
+            fitBoundsCache = result
+            fitBoundsCacheRevision = tracked!!.revision
+            fitBoundsCacheValid = true
+        }
+        return result
+    }
+
+    private fun calculateFitBounds(): Bounds? {
         val focus = focusBounds()
         if (focus != null) return focus
         val dense = robustContentBounds() ?: return null
