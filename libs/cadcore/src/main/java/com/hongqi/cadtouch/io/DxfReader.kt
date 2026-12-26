@@ -566,7 +566,8 @@ class DxfReader {
                     finishPolyline()
                     polyHeader = r
                 }
-                "ATTRIB" -> Unit
+                // ATTRIB 走通用分支：转成文字并按 330 owner 归入对应布局，
+                // 不能再直接丢弃（旧实现顶层属性文字全部缺失）。
                 else -> {
                     val start = doc.entities.size
                     doc.entities.addAll(parseEntities(type, r))
@@ -689,6 +690,42 @@ class DxfReader {
         /** 坐标合理性：上亿的坐标是解析错位的痕迹，画出来就是一根贯穿全图的长线 */
         fun sane(x: Double, y: Double) = abs(x) < 1e10 && abs(y) < 1e10
 
+        /**
+         * ATTRIB / ATTDEF 转成文字。
+         *
+         * - ATTRIB 是块参照带出的属性值（设备编号、尺寸标注值等），按自身插入点绘制：
+         *   块定义内的坐标与同块其它文字同系，渲染时由 CadView 的 INSERT 矩阵统一变换；
+         *   ENTITIES 段的则就是图纸坐标。定位方式与普通 TEXT 完全一致，不额外猜变换，
+         *   避免属性文字相对块图形错位。
+         * - ATTDEF 是块定义里的"标签模板"（如 XSIZE/按键名）。普通属性在 INSERT 后由
+         *   ATTRIB 实例替代，若把模板也画出来，会把参数标签泄漏到成品图并和真实值重叠；
+         *   只有常量属性（70 位 2）在成品里本就固定可见，才作为静态文字保留。
+         * - 70 位 1 = 不可见属性（常见于 XSIZE/YSIZE 这类仅参与计算的参数），跳过。
+         */
+        fun attribEntity(isDefinition: Boolean): TextEntity? {
+            val flags = i(70)
+            if ((flags and 1) != 0) return null
+            if (isDefinition && (flags and 2) == 0) return null
+            val x = d(10)
+            val y = d(20)
+            if (!sane(x, y)) return null
+            val sb = StringBuilder()
+            // 多行属性的值可能由若干组码 3 分片，最后一组在 1。
+            for (item in g) if (item.code == 3) sb.append(item.value)
+            sb.append(s(1) ?: "")
+            val raw = sb.toString()
+            if (raw.isBlank()) return null
+            val text = if (raw.contains('\\') || raw.contains('{')) cleanMText(raw) else raw.trim()
+            if (text.isBlank()) return null
+            val hgt = d(40, 2.5).let { if (it <= 0) 2.5 else it }
+            val wf = d(41, 1.0).let { if (it in 0.05..10.0) it else 1.0 }
+            return TextEntity(
+                byLayer, Point2(x, y), hgt, text, d(50), colorAci, handle,
+                widthFactor = wf,
+                styleName = s(7)?.ifBlank { "STANDARD" } ?: "STANDARD"
+            )
+        }
+
         return when (type) {
             // 起点/终点缺失时不许补 0：补出来的线全从世界原点射出去，画面上就是一片"扇形长线"
             "LINE" -> {
@@ -793,6 +830,10 @@ class DxfReader {
                     )
                 )
             }
+
+            "ATTRIB" -> listOfNotNull(attribEntity(isDefinition = false))
+
+            "ATTDEF" -> listOfNotNull(attribEntity(isDefinition = true))
 
             "ELLIPSE" -> {
                 val cx = d(10)
