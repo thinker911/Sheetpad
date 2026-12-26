@@ -30,7 +30,7 @@ class CadFontResolver(context: Context) {
             val ext = key.substringAfterLast('.', "")
             when (ext) {
                 "ttf", "otf" -> {
-                    val assetPath = "fonts/${requested.substringAfterLast('/').substringAfterLast('\\\\')}"
+                    val assetPath = "fonts/${requested.substringAfterLast('/').substringAfterLast('\\')}"
                     runCatching { Typeface.createFromAsset(assets, assetPath) }.getOrNull()
                         ?: systemFallback(key)
                 }
@@ -41,7 +41,7 @@ class CadFontResolver(context: Context) {
     }
 
     private fun systemFallback(fontKey: String): Typeface {
-        val base = fontKey.substringAfterLast('/').substringAfterLast('\\\\')
+        val base = fontKey.substringAfterLast('/').substringAfterLast('\\')
             .substringBeforeLast('.').lowercase(Locale.ROOT)
         val family = when {
             base.contains("mono") || base.contains("simplex") || base.contains("txt") -> "monospace"
