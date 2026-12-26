@@ -1136,7 +1136,7 @@ class CadView @JvmOverloads constructor(
             val limit = if (t.boxWidthPx > 8f)
                 t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f) else 0f
             val layoutKey = TextLayoutKey(
-                t.text, limit.toBits(), t.sizePx.toBits(), t.typeface
+                t.text.text, limit.toBits(), t.sizePx.toBits(), t.typeface
             )
             val lines = textLayoutCache.get(layoutKey) ?: run {
                 val rawLines = t.text.lines

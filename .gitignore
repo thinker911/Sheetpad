@@ -11,6 +11,18 @@ captures/
 *.apk
 *.aab
 *.jks
+*.keystore
+*.p12
+*.pfx
 keystore.properties
+
+# 签名证书/私钥导出物与凭据记录
+*.pem
+*.der
+*credentials*.txt
+*keystore*credentials*.txt
+
+# 本地打包交付目录（APK、密钥库、口令记录等产物）
+/dist/
 
 # LibreDWG 子模块由 submodule 管理

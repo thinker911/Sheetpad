@@ -1486,10 +1486,10 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
         status = "正在转换 DWG…"
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                CadFileIo().openLocal(file, name) { percent ->
+                CadFileIo().openLocal(file, name, onProgress = { percent: Int ->
                     progress = percent / 100f
                     status = "正在解析图纸… $percent%"
-                }
+                })
             }
         }
         result.onSuccess { opened ->

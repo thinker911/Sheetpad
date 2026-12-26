@@ -379,7 +379,7 @@ object CadBinary {
 
     private fun DataInputStream.readCount(label: String, max: Int = 10_000_000): Int {
         val count = readInt()
-        if (count < 0 || count > max) throw IOException("$label异常：$count")
+        if (count < 0 || count > max) throw IOException("${label}异常：$count")
         return count
     }
 

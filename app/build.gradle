@@ -5,9 +5,26 @@ def sheetpadVersionName = (project.findProperty('sheetpad.versionName') ?: '1.0.
 def sheetpadVersionCode = (project.findProperty('sheetpad.versionCode') ?: '2').toString().toInteger()
 apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 
+// 签名凭据从 keystore.properties 读取（该文件已在 .gitignore，不进仓库）；
+// CI 环境由 GitHub Secret 注入同名属性，缺失时回退 debug 签名。
+def keystoreProps = new Properties()
+def ksPropsFile = rootProject.file('keystore.properties')
+if (ksPropsFile.exists()) keystoreProps.load(new FileInputStream(ksPropsFile))
+
 android {
     namespace 'com.sheetpad.app'
     compileSdk 36
+
+    signingConfigs {
+        release {
+            if (keystoreProps['storeFile']) {
+                storeFile = rootProject.file(keystoreProps['storeFile'])
+                storePassword = keystoreProps['storePassword']
+                keyAlias = keystoreProps['keyAlias']
+                keyPassword = keystoreProps['keyPassword']
+            }
+        }
+    }
 
     defaultConfig {
         applicationId 'com.sheetpad'
@@ -33,8 +50,8 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            // 自签名即可：这是侧装的开源工具，不上商店；用 debug 签名省一个密钥文件要管
-            signingConfig signingConfigs.debug
+            // 正式 release 密钥库签名；keystore.properties 缺失时回退 debug
+            signingConfig keystoreProps['storeFile'] ? signingConfigs.release : signingConfigs.debug
         }
     }
 

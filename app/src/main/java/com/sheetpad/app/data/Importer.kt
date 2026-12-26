@@ -153,9 +153,9 @@ class Importer(
         if (ext != "dwg" && ext != "dxf") return
         runCatching {
             onProgress(index, total, "预处理 $name")
-            val opened = CadFileIo().openLocal(file, name) { p ->
+            val opened = CadFileIo().openLocal(file, name, onProgress = { p: Int ->
                 onProgress(index, total, "预处理 $name $p%")
-            }
+            })
             if (opened is CadFileIo.OpenResult.Drawing) hook.save(sha, opened.doc)
         }
     }
