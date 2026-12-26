@@ -7,6 +7,7 @@ import com.hongqi.cadtouch.model.CadDocument
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 
 /**
  * 文件读写：负责"系统文件选择器的 Uri" ↔ "本地可随机读写的文件"，
@@ -54,7 +55,7 @@ class CadFileIo {
             return OpenResult.Archive(book)
         }
 
-        return openLocal(local, displayName)
+        return openLocal(local, displayName, conversionCacheDir = File(context.cacheDir, "dwg_conversion_cache"))
     }
 
     /**
@@ -76,7 +77,7 @@ class CadFileIo {
             inner.singleRootDrawing()?.let { return openArchiveItem(context, inner, it) }
             return OpenResult.Archive(inner)
         }
-        return openLocal(f, item.name)
+        return openLocal(f, item.name, conversionCacheDir = File(context.cacheDir, "dwg_conversion_cache"))
     }
 
     /**
@@ -86,7 +87,8 @@ class CadFileIo {
     fun openLocal(
         file: File,
         displayName: String = file.name,
-        onProgress: ((Int) -> Unit)? = null
+        onProgress: ((Int) -> Unit)? = null,
+        conversionCacheDir: File? = null
     ): OpenResult {
         val ext = displayName.substringAfterLast('.', "").lowercase()
 
@@ -120,27 +122,45 @@ class CadFileIo {
                 }
             }
 
-            // 必须落在应用自己的缓存目录：源文件可能在 SAF / 只读目录，写同目录会失败。
-            // File.createTempFile 在 Android 上默认指到 /data/user/0/<包名>/cache。
-            val dxfFile = try {
+            // SHA-256 内容指纹作为缓存身份，缓存版本随转换/修复规则变化递增。
+            val cacheKey = conversionCacheDir?.let { dwgCacheKey(file) }
+            val cachedDxf = if (cacheKey != null && conversionCacheDir != null) {
+                File(conversionCacheDir, "$cacheKey.dxf").takeIf { it.isFile && it.length() > 0L }
+            } else null
+            val cacheHit = cachedDxf != null
+            val dxfFile = cachedDxf ?: try {
                 File.createTempFile("converted_", ".dxf")
             } catch (t: Throwable) {
                 File(file.parentFile ?: file, "converted_${System.currentTimeMillis()}.dxf")
             }
             onProgress?.invoke(0)
             val convertStartedAt = System.currentTimeMillis()
-            var code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
+            var code = if (cacheHit) 0 else DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
             // v1.0.17：读大图失败后重试一次。
             // LibreDWG 在手机上读 70 万级图元的图纸时会因为瞬时内存压力在读取阶段报
             // INTERNALERROR（错误码 1000 + 别的位，例如 39MB 那张的 1444），
             // 第一次尝试那批中间结构被系统回收之后，第二次往往就能读完。
-            if (code != 0 && (!dxfFile.exists() || dxfFile.length() == 0L)) {
+            if (!cacheHit && code != 0 && (!dxfFile.exists() || dxfFile.length() == 0L)) {
                 runCatching { dxfFile.delete() }
                 System.gc()
                 System.runFinalization()
                 runCatching { Thread.sleep(250) }
                 onProgress?.invoke(0)
                 code = DwgBridge.dwgToDxf(file.absolutePath, dxfFile.absolutePath)
+            }
+            // 非空转换结果以 .part 暂存后改名，避免中断时留下可命中的半文件。
+            if (!cacheHit && dxfFile.exists() && dxfFile.length() > 0L && conversionCacheDir != null && cacheKey != null) {
+                runCatching {
+                    conversionCacheDir.mkdirs()
+                    val target = File(conversionCacheDir, "$cacheKey.dxf")
+                    val part = File(conversionCacheDir, "$cacheKey.dxf.part")
+                    dxfFile.copyTo(part, overwrite = true)
+                    if (!part.renameTo(target)) {
+                        part.copyTo(target, overwrite = true)
+                        part.delete()
+                    }
+                    pruneDwgConversionCache(conversionCacheDir, target)
+                }
             }
             // LibreDWG 的写出返回值是"错误位掩码"：1444 这类非致命位（个别对象不认识、
             // 个别段缺失）文本照样写出来了。老实现只要非 0 就抛错，等于把一份能用的 DXF 判死，
@@ -182,7 +202,7 @@ class CadFileIo {
                     "entities=${doc.entities.size} blocks=${doc.blocks.size} " +
                     "textStyles=${doc.textStyles.size} warnings=${reader.collectedWarnings().size}"
             )
-            dxfFile.delete()
+            if (!cacheHit) dxfFile.delete()
             if (repaired !== dxfFile) repaired.delete()
             // 转出来了却一个图形都没有 = 打开必然一片空白，与其让用户对着白屏发呆，不如说清楚
             if (doc.entities.isEmpty()) {
@@ -270,6 +290,35 @@ class CadFileIo {
     // 这里只保留"打开包内某个条目"的入口（见上面的 openArchiveItem）。
 
     // ------------------------------------------------------------ 内部工具
+
+    /** SHA-256 + 转换缓存版本；不使用文件名或长度作为缓存身份。 */
+    private fun dwgCacheKey(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered(1 shl 20).use { input ->
+            val buffer = ByteArray(1 shl 20)
+            while (true) {
+                val n = input.read(buffer)
+                if (n <= 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return "libredwg_v1_$hash"
+    }
+
+    /** 最多保留 512 MiB 的转换缓存，优先淘汰最久未使用的文件。 */
+    private fun pruneDwgConversionCache(dir: File, keep: File) {
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".dxf") }
+            ?.sortedBy { it.lastModified() } ?: return
+        var total = files.sumOf { it.length() }
+        val limit = 512L * 1024L * 1024L
+        for (candidate in files) {
+            if (total <= limit) break
+            if (candidate == keep) continue
+            val size = candidate.length()
+            if (candidate.delete()) total -= size
+        }
+    }
 
     private fun copyToLocal(context: Context, uri: Uri, target: File) {
         val input = context.contentResolver.openInputStream(uri)
