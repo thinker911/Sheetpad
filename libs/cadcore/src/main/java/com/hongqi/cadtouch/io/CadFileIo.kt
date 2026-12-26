@@ -173,19 +173,14 @@ class CadFileIo {
             val dxfBytes = dxfFile.length()
             val dxfKb = dxfBytes / 1024
             val convertMs = System.currentTimeMillis() - convertStartedAt
-            val entityTypes = doc.entities.groupingBy { it::class.simpleName ?: "?" }.eachCount()
-            val wallLayers = doc.entities.groupingBy { it.layer }.eachCount()
-                .filterKeys { it.contains("WALL", ignoreCase = true) }
-            val textStyleUsage = doc.entities.filterIsInstance<com.hongqi.cadtouch.model.TextEntity>()
-                .groupingBy { it.styleName }.eachCount()
+            // Avoid three additional full-entity passes just to assemble diagnostic log maps.
+            // Keep lightweight timing and document-size metrics; detailed breakdown belongs in profiling builds.
             android.util.Log.i(
                 "SheetpadDwgDiag",
                 "file=${displayName.take(80)} inputBytes=${file.length()} dxfBytes=${dxfBytes} " +
                     "convertMs=${convertMs} parseMs=${parseMs} code=${code} " +
                     "entities=${doc.entities.size} blocks=${doc.blocks.size} " +
-                    "entityTypes=${entityTypes} wallLayers=${wallLayers} " +
-                    "textStyles=${doc.textStyles.values.map { it.name + ":" + it.fontFile + ":" + it.bigFontFile }} " +
-                    "textStyleUsage=${textStyleUsage} warnings=${reader.collectedWarnings().size}"
+                    "textStyles=${doc.textStyles.size} warnings=${reader.collectedWarnings().size}"
             )
             dxfFile.delete()
             if (repaired !== dxfFile) repaired.delete()
