@@ -273,7 +273,7 @@ class CadView @JvmOverloads constructor(
 
     /**
      * 绘制用空间索引放到后台构建，避免第一次 onDraw 同步计算所有实体包围盒。
-     * 构建期间回退为完整顺序绘制，宁可暂时慢一点，也不因索引未就绪漏画图元。
+     * 构建期间显示准备提示，不在 UI 线程全量生成路径；索引就绪后绘制完整视口。
      */
     private fun requestSpatialIndex(d: CadDocument) {
         val rev = currentSpatialRevision(d)
@@ -352,8 +352,12 @@ class CadView @JvmOverloads constructor(
         draft.clear()
         measurePoints.clear()
         setSelected(null)
-        renderer.setOrigin(newDoc.contentBounds()?.center ?: Point2(0.0, 0.0))
-        if (fit) post { fitToView() }
+        if (fit) {
+            // fitToView 会计算并设置准确中心，避免这里先做一次重复的全量 contentBounds 扫描。
+            post { fitToView() }
+        } else {
+            renderer.setOrigin(newDoc.contentBounds()?.center ?: Point2(0.0, 0.0))
+        }
         requestSpatialIndex(newDoc)
         invalidate()
         notifyStatus()
@@ -386,7 +390,6 @@ class CadView @JvmOverloads constructor(
         invalidateIndex()
         setSelected(null)
         measurePoints.clear()
-        renderer.setOrigin(d.contentBounds()?.center ?: Point2(0.0, 0.0))
         renderer.invalidate()
         fitToView()
         invalidate()
