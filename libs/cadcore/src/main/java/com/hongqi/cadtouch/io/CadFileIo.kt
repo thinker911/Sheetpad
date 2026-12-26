@@ -104,10 +104,9 @@ class CadFileIo {
         }
 
         if (isDwg) {
-            // 第一优先：原生直写 CadBinary（DWG 在内存里解出图形，中间不落 113MB 文本）
-            // v1.0.15：原生直写（CadBinBridge）自 v1.0.11 起就没跑通过——它的快照格式停在
-            // VERSION=1、也不写布局段，读回来必然被判无效。与其白写一遍几十兆再丢掉，
-            // 不如直接走 DXF。等 cpp 侧把格式对齐到 v4 再打开这条快路。
+            // 原生直写目前保持关闭：C++ 端尚未覆盖完整图元、布局、文字样式和块元数据。
+            // 不完整结果即使更快也会造成缺图；待原生输出与 CadBinary v5 对齐并通过完整性
+            // 对照测试后，才允许启用。当前始终走完整 DWG→DXF→DxfReader 回退基准。
             if (false) {
                 val nativeDoc = tryNative(file, displayName, onProgress)
                 if (nativeDoc != null) {
