@@ -722,8 +722,35 @@ class CadView @JvmOverloads constructor(
      * 自己的空间索引（大块局部放大时靠它把没进视野的图元剔掉，索引按需构建）。
      */
     private class BlockVisual(val block: CadBlock, val renderer: CadRenderer, val origin: Point2) {
-        private var idx: SpatialIndex? = null
-        fun index(): SpatialIndex = idx ?: SpatialIndex(block.entities, block.bounds).also { idx = it }
+        @Volatile var idx: SpatialIndex? = null
+        @Volatile var building: Boolean = false
+    }
+
+    /**
+     * 块索引不能在 onDraw 中同步构建：大型符号块会把首次绘制卡在 UI 线程。
+     * 构建使用 UI 线程复制的实体快照；未就绪时仍完整遍历块实体，索引完成后请求重绘。
+     */
+    private fun requestBlockIndex(d: CadDocument, visual: BlockVisual, key: String) {
+        if (visual.idx != null || visual.building) return
+        synchronized(visual) {
+            if (visual.idx != null || visual.building) return
+            visual.building = true
+        }
+        val snapshot = ArrayList(visual.block.entities)
+        Thread({
+            val built = runCatching { SpatialIndex(snapshot, visual.block.bounds) }.getOrNull()
+            post {
+                visual.building = false
+                val current = d.blocks[key]
+                if (doc === d && current === visual.block && blockVisuals[key] === visual && built != null) {
+                    visual.idx = built
+                    invalidate()
+                } else if (doc === d && current === visual.block && blockVisuals[key] === visual) {
+                    // 构建失败时保持完整线性绘制，不缓存失败状态；后续重绘可重试。
+                    invalidate()
+                }
+            }
+        }, "CadBlockIndex").apply { isDaemon = true }.start()
     }
 
     /** 只留最近用到的 8 块：块定义的索引与路径都很贵，全缓存会吃光内存 */
@@ -946,9 +973,13 @@ class CadView @JvmOverloads constructor(
         // 块参照不按整体跨度过滤，块内实体由空间索引与屏幕裁剪控制，避免误删合法内容。
         val fully = worldBox.minX >= worldView.minX && worldBox.maxX <= worldView.maxX &&
             worldBox.minY >= worldView.minY && worldBox.maxY <= worldView.maxY
+        val blockIndex = if (fully) null else visual.idx ?: run {
+            requestBlockIndex(d, visual, ins.blockName.uppercase())
+            null
+        }
         drawGroup(
             canvas, d, visual.block.entities,
-            if (fully) null else visual.index(),
+            blockIndex,
             visual.renderer, visual.origin, toWorld, worldView,
             applyLayoutMask = false, depth = depth + 1, clipWorld = null
         )
