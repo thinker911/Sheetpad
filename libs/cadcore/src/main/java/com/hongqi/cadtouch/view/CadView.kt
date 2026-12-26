@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.graphics.Path
 import android.graphics.RectF
 import android.util.AttributeSet
+import android.util.LruCache
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -791,6 +792,23 @@ class CadView @JvmOverloads constructor(
 
     private val textBuffer = ArrayList<TextDraw>(256)
 
+    /**
+     * MTEXT layout is independent of canvas position/rotation, but depends on the
+     * actual raster size, font and reference width. Keep a bounded LRU so pan/zoom
+     * redraws do not repeat String.lines(), font measurement and greedy wrapping.
+     */
+    private data class TextLayoutKey(
+        val text: String,
+        val limitBits: Int,
+        val textSizeBits: Int,
+        val typeface: android.graphics.Typeface
+    )
+
+    private val textLayoutCache = object : LruCache<TextLayoutKey, List<String>>(512 * 1024) {
+        override fun sizeOf(key: TextLayoutKey, value: List<String>): Int =
+            max(1, key.text.length + value.sumOf { it.length })
+    }
+
     /** 模型空间子集：布局页把模型按视口比例投影进图纸时用 */
     private var modelList: List<CadEntity>? = null
     private var modelIndex: SpatialIndex? = null
@@ -1067,13 +1085,21 @@ class CadView @JvmOverloads constructor(
             textPaint.textSize = t.sizePx
             textPaint.color = t.color
             textPaint.typeface = t.typeface
-            // MTEXT 的 \P 已是换行：一行一画，别当一条长串画出去（那就是"文字太长、顶穿表框"）
-            // v1.0.17：MTEXT 自带参考矩形宽度时按宽度再折一道，长段落不再一条长线冲出图框
-            val rawLines = t.text.lines
-            val lines = if (t.boxWidthPx > 8f) {
-                val limit = t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f)
-                rawLines.flatMap { wrapToWidth(it, limit) }
-            } else rawLines
+            // MTEXT 的 \P 已是换行。缓存键包含文字、实际字号、字体和折行宽度；
+            // 缩放/字体/宽度变化会自然生成新项，不会复用错误排版。
+            val limit = if (t.boxWidthPx > 8f)
+                t.boxWidthPx / t.widthFactor.coerceAtLeast(0.05f) else 0f
+            val layoutKey = TextLayoutKey(
+                t.text, limit.toBits(), t.sizePx.toBits(), t.typeface
+            )
+            val lines = textLayoutCache.get(layoutKey) ?: run {
+                val rawLines = t.text.lines
+                val computed = if (limit > 0f) {
+                    rawLines.flatMap { wrapToWidth(it, limit) }
+                } else rawLines
+                textLayoutCache.put(layoutKey, computed)
+                computed
+            }
             // v1.0.34：字特别大时不要直接设超大 textSize。
             // Skia 对字形栅格化有尺寸上限，超了整段文字就是"画不出来"（用户反馈"再放大就没了"）。
             // 做法：字号最多按 220px 栅格化，再用 canvas.scale 放大到实际大小——屏幕效果一致，字形永远小。
