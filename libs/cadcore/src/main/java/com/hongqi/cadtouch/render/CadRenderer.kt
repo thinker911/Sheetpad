@@ -2,6 +2,7 @@ package com.hongqi.cadtouch.render
 
 import android.graphics.Paint
 import android.graphics.Path
+import android.util.LruCache
 import com.hongqi.cadtouch.model.ArcEntity
 import com.hongqi.cadtouch.model.CadEntity
 import com.hongqi.cadtouch.model.CircleEntity
@@ -12,7 +13,6 @@ import com.hongqi.cadtouch.model.PointEntity
 import com.hongqi.cadtouch.model.PolylineEntity
 import com.hongqi.cadtouch.model.TextEntity
 import com.hongqi.cadtouch.model.ViewportEntity
-import java.util.IdentityHashMap
 
 /**
  * 图元路径构建与缓存。
@@ -21,7 +21,33 @@ import java.util.IdentityHashMap
  */
 class CadRenderer {
 
-    private val cache = IdentityHashMap<CadEntity, Path>()
+    /**
+     * Path 对象包含 native 图形内存。不能随用户平移而无限累积整张图纸的路径；
+     * 用图元身份作为 key，按几何复杂度估算成本，限制最近使用的路径缓存。
+     * 淘汰只丢弃派生 Path，不影响原始图元、空间索引或图纸显示完整性。
+     */
+    private class IdentityKey(val entity: CadEntity) {
+        override fun equals(other: Any?): Boolean =
+            other is IdentityKey && entity === other.entity
+
+        override fun hashCode(): Int = System.identityHashCode(entity)
+    }
+
+    private val cache = object : LruCache<IdentityKey, Path>(16 * 1024 * 1024) {
+        override fun sizeOf(key: IdentityKey, value: Path): Int =
+            estimatedPathBytes(key.entity)
+    }
+
+    private fun estimatedPathBytes(entity: CadEntity): Int {
+        val bytes = when (entity) {
+            is PolylineEntity -> 128L + entity.points.size.toLong() * 32L
+            is LineEntity, is PointEntity -> 192L
+            is CircleEntity, is ArcEntity -> 256L
+            is ViewportEntity -> 320L
+            else -> 128L
+        }
+        return bytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
 
     var origin: Point2 = Point2(0.0, 0.0)
         private set
@@ -29,7 +55,7 @@ class CadRenderer {
     fun setOrigin(o: Point2) {
         if (o.x == origin.x && o.y == origin.y) return
         origin = o
-        cache.clear()
+        cache.evictAll()
     }
 
     fun invalidate() {
@@ -37,9 +63,10 @@ class CadRenderer {
     }
 
     fun pathFor(e: CadEntity): Path? {
-        cache[e]?.let { return it }
+        val key = IdentityKey(e)
+        cache.get(key)?.let { return it }
         val p = build(e) ?: return null
-        cache[e] = p
+        cache.put(key, p)
         return p
     }
 
