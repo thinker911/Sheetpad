@@ -842,12 +842,13 @@ class CadView @JvmOverloads constructor(
      * 布局视口使用的模型空间子集与索引在后台准备，避免切换布局时于 onDraw
      * 同步扫描整份模型。准备期间暂不绘制该视口模型；成功后触发重绘。
      */
-    private fun modelSubset(d: CadDocument): Pair<List<CadEntity>, SpatialIndex>? {
+    private fun modelSubset(d: CadDocument): Pair<List<CadEntity>, SpatialIndex?>? {
         val mask = d.modelMask ?: return null
         val cached = modelList
-        val cachedIndex = modelIndex
-        if (cached != null && cachedIndex != null && modelFor === d && modelMaskRef === mask) {
-            return cached to cachedIndex
+        if (cached != null && modelFor === d && modelMaskRef === mask) {
+            // 索引失败时仍返回完整模型子集；drawGroup 会线性绘制全部实体，
+            // 只牺牲该视口的裁剪性能，不以空白视口或丢图元作为失败回退。
+            return cached to modelIndex
         }
         if (modelFor !== d || modelMaskRef !== mask) {
             modelFor = d
@@ -865,22 +866,28 @@ class CadView @JvmOverloads constructor(
         }
         val generation = modelIndexGeneration
         Thread({
-            val result = runCatching {
-                val list = ArrayList<CadEntity>()
-                for (i in d.entities.indices) {
-                    if (mask.getOrElse(i) { false }) list.add(d.entities[i])
+            // 先独立生成完整模型子集，再尝试建立空间索引。索引构建失败不应丢掉
+            // 已经筛出的完整实体列表；UI 线程可用 drawGroup 的线性路径完整绘制。
+            val list = runCatching {
+                ArrayList<CadEntity>().also { subset ->
+                    for (i in d.entities.indices) {
+                        if (mask.getOrElse(i) { false }) subset.add(d.entities[i])
+                    }
                 }
-                list to SpatialIndex(list, null)
             }.getOrNull()
+            val builtIndex = list?.let { entities ->
+                runCatching { SpatialIndex(entities, null) }.getOrNull()
+            }
             post {
                 if (modelIndexGeneration == generation) modelIndexBuilding = false
                 if (modelIndexGeneration == generation && doc === d && d.modelMask === mask && modelFor === d && modelMaskRef === mask) {
-                    if (result != null) {
-                        modelList = result.first
-                        modelIndex = result.second
+                    if (list != null) {
+                        modelList = list
+                        modelIndex = builtIndex
+                        modelIndexFailed = builtIndex == null
                         invalidate()
                     } else {
-                        // 保留失败状态，避免每帧重复扫描/构建；布局视口不会显示不完整子集。
+                        // 子集本身无法生成（例如内存不足）时避免每帧重复启动任务。
                         modelIndexFailed = true
                     }
                 }
