@@ -1,6 +1,8 @@
 package com.hongqi.cadtouch
 
 import com.hongqi.cadtouch.io.DxfReader
+import com.hongqi.cadtouch.model.Point2
+import com.hongqi.cadtouch.model.ViewportEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,6 +77,32 @@ class LayoutParseTest {
         0
         EOF
     """.trimIndent()
+
+
+    @Test
+    fun viewportTransformUsesWcsTargetDcsCenterAndTwist() {
+        val viewport = ViewportEntity(
+            layer = "0",
+            center = Point2(50.0, 60.0),
+            width = 20.0,
+            height = 10.0,
+            viewCenter = Point2(5.0, 7.0),
+            viewHeight = 50.0,
+            rotationRad = Math.PI / 2.0,
+            viewTarget = Point2(1000.0, 2000.0)
+        )
+        val transform = viewport.modelToPaperTransform()
+
+        // WCS target maps to viewport center minus the DCS center offset.
+        val mappedTarget = transform.apply(viewport.viewTarget)
+        assertEquals(49.0, mappedTarget.x, 1e-9)
+        assertEquals(58.6, mappedTarget.y, 1e-9)
+
+        // A one-unit WCS +X vector is rotated +90 degrees and scaled by 0.2.
+        val mappedNext = transform.apply(Point2(1001.0, 2000.0))
+        assertEquals(49.0, mappedNext.x, 1e-9)
+        assertEquals(58.8, mappedNext.y, 1e-9)
+    }
 
     @Test
     fun paperSpaceGoesToNamedLayout() {
