@@ -796,7 +796,13 @@ class CadView @JvmOverloads constructor(
     private var modelIndex: SpatialIndex? = null
     private var modelFor: CadDocument? = null
     private var modelMaskRef: BooleanArray? = null
+    @Volatile private var modelIndexBuilding = false
+    @Volatile private var modelIndexFailed = false
 
+    /**
+     * 布局视口使用的模型空间子集与索引在后台准备，避免切换布局时于 onDraw
+     * 同步扫描整份模型。准备期间暂不绘制该视口模型；成功后触发重绘。
+     */
     private fun modelSubset(d: CadDocument): Pair<List<CadEntity>, SpatialIndex>? {
         val mask = d.modelMask ?: return null
         val cached = modelList
@@ -804,14 +810,42 @@ class CadView @JvmOverloads constructor(
         if (cached != null && cachedIndex != null && modelFor === d && modelMaskRef === mask) {
             return cached to cachedIndex
         }
-        val list = ArrayList<CadEntity>(d.entities.size)
-        for ((i, e) in d.entities.withIndex()) if (mask.getOrElse(i) { false }) list.add(e)
-        val index = SpatialIndex(list, null)
-        modelList = list
-        modelIndex = index
-        modelFor = d
-        modelMaskRef = mask
-        return list to index
+        if (modelFor !== d || modelMaskRef !== mask) {
+            modelFor = d
+            modelMaskRef = mask
+            modelList = null
+            modelIndex = null
+            modelIndexFailed = false
+            modelIndexBuilding = false
+        }
+        if (modelIndexBuilding || modelIndexFailed) return null
+        synchronized(this) {
+            if (modelIndexBuilding || modelIndexFailed) return null
+            modelIndexBuilding = true
+        }
+        Thread({
+            val result = runCatching {
+                val list = ArrayList<CadEntity>()
+                for (i in d.entities.indices) {
+                    if (mask.getOrElse(i) { false }) list.add(d.entities[i])
+                }
+                list to SpatialIndex(list, null)
+            }.getOrNull()
+            post {
+                modelIndexBuilding = false
+                if (doc === d && d.modelMask === mask && modelFor === d && modelMaskRef === mask) {
+                    if (result != null) {
+                        modelList = result.first
+                        modelIndex = result.second
+                        invalidate()
+                    } else {
+                        // 保留失败状态，避免每帧重复扫描/构建；布局视口不会显示不完整子集。
+                        modelIndexFailed = true
+                    }
+                }
+            }
+        }, "CadModelViewportIndex").apply { isDaemon = true }.start()
+        return null
     }
 
     private val groupMatrix = android.graphics.Matrix()
