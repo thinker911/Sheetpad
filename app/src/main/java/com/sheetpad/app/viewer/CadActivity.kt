@@ -211,6 +211,7 @@ class WebDwgShellActivity : ComponentActivity() {
         private const val EXTRA_DISABLE_ACEX = "disableAcex"
         private const val EXTRA_INITIAL_PANEL = "initialPanel"
         private const val EXTRA_ALLOW_AUTO_COMPAT = "allowAutoCompat"
+        private const val EXTRA_TABLE_CHANNEL = "tableChannel"
 
         /**
          * v1.2.26 表格试验：超过该体积的 DWG 从首页进入 Web 时，自动走内置
@@ -231,7 +232,8 @@ class WebDwgShellActivity : ComponentActivity() {
             forceCompatDwg: Boolean = false,
             disableAcex: Boolean = false,
             initialPanel: String? = null,
-            allowAutoCompat: Boolean = false
+            allowAutoCompat: Boolean = false,
+            tableChannel: Boolean = false
         ): Intent =
             Intent(context, WebDwgShellActivity::class.java)
                 .putExtra(EXTRA_PATH, file.absolutePath)
@@ -240,6 +242,7 @@ class WebDwgShellActivity : ComponentActivity() {
                 .putExtra(EXTRA_DISABLE_ACEX, disableAcex)
                 .putExtra(EXTRA_INITIAL_PANEL, initialPanel)
                 .putExtra(EXTRA_ALLOW_AUTO_COMPAT, allowAutoCompat)
+                .putExtra(EXTRA_TABLE_CHANNEL, tableChannel)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -250,6 +253,8 @@ class WebDwgShellActivity : ComponentActivity() {
     private var sourceFile: File? = null
     private var displayName: String = "drawing.dwg"
     private var cacheKey: String? = null
+    // v1.2.28：物化通道的 DXF/源指纹键；cacheKey 在该通道是独立的 ACEX 派生键。
+    private var sourceCacheKey: String? = null
     private var cacheWriterEnabled = false
     private var cacheHit = false
     private var forceCompatDwg = false
@@ -319,6 +324,8 @@ class WebDwgShellActivity : ComponentActivity() {
         val name = intent.getStringExtra(EXTRA_NAME) ?: "drawing.dwg"
         forceCompatDwg = intent.getBooleanExtra(EXTRA_FORCE_COMPAT_DWG, false)
         disableAcex = intent.getBooleanExtra(EXTRA_DISABLE_ACEX, false)
+        // 缓存菜单/面板触发的内部重启显式透传物化通道；回退普通 DWG 的重启不带该 extra。
+        autoLargeCompat = intent.getBooleanExtra(EXTRA_TABLE_CHANNEL, false)
         initialPanel = intent.getStringExtra(EXTRA_INITIAL_PANEL)
         if (path.isNullOrBlank()) {
             finish()
@@ -337,12 +344,13 @@ class WebDwgShellActivity : ComponentActivity() {
             if (allowAutoCompat && isDwg && largeEnough &&
                 !forceCompatDwg && !disableAcex
             ) {
+                // v1.2.28：走 native DXF + 表格/引线物化通道；ACEX 使用独立派生键，
+                // 首次渲染后正常生成闪电包，不再全局禁用极速缓存。
                 forceCompatDwg = true
-                disableAcex = true
                 autoLargeCompat = true
                 appendLog(
                     "large dwg(${sourceFile?.length()?.div(1024 * 1024)}MB): " +
-                        "auto DXF compat parse, skip acex snapshot and converted-dxf cache"
+                        "table/leader materialize channel, isolated acex namespace"
                 )
             }
         }
@@ -476,7 +484,8 @@ class WebDwgShellActivity : ComponentActivity() {
             mainHandler.post {
                 result.onSuccess { prepared ->
                     preparedFile = prepared.file
-                    cacheKey = prepared.key
+                    cacheKey = prepared.acexKey
+                    sourceCacheKey = prepared.sourceKey
                     cacheWriterEnabled = prepared.canWriteDxf
                     cacheHit = !prepared.canWriteDxf
                     if (cacheHit) addCacheKind(KIND_WEB, asCurrent = true)
@@ -515,7 +524,7 @@ class WebDwgShellActivity : ComponentActivity() {
                         holder,
                         prepared.file,
                         prepared.displayName,
-                        prepared.key,
+                        prepared.acexKey,
                         prepared.canWriteDxf,
                         forceCompatDwg
                     )
@@ -555,17 +564,8 @@ class WebDwgShellActivity : ComponentActivity() {
         }
         acexMode = acexPackage != null
         if (acexMode) addCacheKind(KIND_ACEX, asCurrent = true)
-        // v1.2.27：表格物化试验走完整 DXF，不读也不留旧极速快照；后台清掉该图坏包。
-        if (autoLargeCompat) {
-            val acexKeyToDelete = cacheKey
-            Thread({
-                runCatching {
-                    if (acexKeyToDelete != null) {
-                        WebAcexStore.delete(applicationContext, acexKeyToDelete)
-                    }
-                }
-            }, "sheetpad-acex-purge").start()
-        }
+        // v1.2.28：物化通道的 ACEX 落在独立派生键下，与旧普通/wasm 包隔离，
+        // 命中即秒开；未命中则在首帧后按既有策略正常生成，不再删包或禁写。
         val web = createDwgCanvasWebView(
             context = this,
             file = file,
@@ -620,7 +620,10 @@ class WebDwgShellActivity : ComponentActivity() {
                         // v1.2.27：物化 DXF 不被网页接受时，删掉试验产物，退回普通 DWG
                         // 渲染（主图/引线完整），不再走会丢 Leader 的 wasm DXF 兼容转换。
                         appendLog("patched table dxf failed; fallback normal web dwg")
-                        deletePatchedTableDxf(applicationContext, key)
+                        deletePatchedTableDxf(
+                            applicationContext,
+                            sourceCacheKey ?: key
+                        )
                         readyCheck?.let(mainHandler::removeCallbacks)
                         startActivity(
                             intent(
@@ -660,8 +663,7 @@ class WebDwgShellActivity : ComponentActivity() {
                     probeWebTableBridge()
                 }
             },
-            acexDir = acexPackage,
-            blockAcexWrite = autoLargeCompat
+            acexDir = acexPackage
         )
         holder.addView(
             web,
@@ -750,15 +752,19 @@ class WebDwgShellActivity : ComponentActivity() {
     private fun relaunchWeb(disableAcex: Boolean, initialPanel: String? = null) {
         val source = sourceFile ?: return
         readyCheck?.let(mainHandler::removeCallbacks)
+        // 物化通道内切换“极速缓存 / 完整 Web / 面板”时保留通道与 DXF 兼容标志；
+        // 失败回退类重启走独立 intent（tableChannel 默认 false），不会回到这里。
+        val keepTableChannel = autoLargeCompat
         runCatching {
             startActivity(
                 intent(
                     this,
                     source,
                     displayName,
-                    forceCompatDwg = false,
+                    forceCompatDwg = keepTableChannel,
                     disableAcex = disableAcex,
-                    initialPanel = initialPanel
+                    initialPanel = initialPanel,
+                    tableChannel = keepTableChannel
                 )
             )
         }
@@ -2842,7 +2848,11 @@ private data class PreparedWebFile(
     val file: File,
     val displayName: String,
     val key: String,
-    val canWriteDxf: Boolean
+    val canWriteDxf: Boolean,
+    // 物化通道：sourceKey 用于 DXF 产物/源指纹，acexKey 是独立闪电缓存命名空间；
+    // 普通通道二者都等于 key。
+    val sourceKey: String = key,
+    val acexKey: String = key
 )
 
 /**
@@ -2926,7 +2936,10 @@ private fun probeDwgCacheKinds(context: Context, source: File): Int {
         if (findConvertedDxf(context, source, key) != null) {
             mask = mask or WebDwgShellActivity.KIND_WEB
         }
-        if (WebAcexStore.has(context, key)) {
+        // 大图物化通道的闪电包在独立派生键下，两个命名空间任一命中都算有极速缓存。
+        if (WebAcexStore.has(context, key) ||
+            WebAcexStore.has(context, tableAcexKey(key))
+        ) {
             mask = mask or WebDwgShellActivity.KIND_ACEX
         }
     }
@@ -2958,15 +2971,31 @@ private fun copySourceToWebCache(context: Context, source: File, key: String): F
     return target
 }
 
-private const val WEB_TABLE_DXF_SCHEMA = "table-materialize-v1"
+// v2：在表格 INSERT 之外增加 LEADER->LWPOLYLINE 引线物化；产物/缓存键与 v1 隔离。
+private const val WEB_TABLE_DXF_SCHEMA = "table-materialize-v2"
+private const val WEB_TABLE_DXF_LEADER_VERSION = "leader-polyline-v1"
+private const val WEB_TABLE_DXF_SCHEMA_V1 = "table-materialize-v1"
 
 private fun webTableDxfDir(context: Context): File =
     File(context.filesDir, "web-table-dxf").apply { mkdirs() }
+
+/**
+ * 物化通道的独立 ACEX 命名空间：必须是 64 位 hex 以满足 ACEX 键校验。
+ * 与普通 DWG/wasm 通道的原 SHA 键隔离，避免旧的缺表格/引线闪电包被命中或覆盖。
+ */
+private fun tableAcexKey(sourceKey: String): String {
+    val identity = "$WEB_TABLE_DXF_SCHEMA|$WEB_TABLE_DXF_LEADER_VERSION|$sourceKey"
+    return MessageDigest.getInstance("SHA-256")
+        .digest(identity.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
 
 private fun deletePatchedTableDxf(context: Context, key: String) {
     val dir = webTableDxfDir(context)
     File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.dxf").delete()
     File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.done").delete()
+    File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V1.dxf").delete()
+    File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V1.done").delete()
     File(dir, "$key.raw.dxf.part").delete()
 }
 
@@ -2977,6 +3006,11 @@ private fun deletePatchedTableDxf(context: Context, key: String) {
  */
 private fun materializedTableDxf(context: Context, source: File, key: String): File? {
     val dir = webTableDxfDir(context)
+    // v2 生成前清掉同图 v1 大产物（实测单份 200MB+），避免新旧产物与 raw 同时占满空间。
+    runCatching {
+        File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V1.dxf").delete()
+        File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V1.done").delete()
+    }
     val out = File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.dxf")
     val done = File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.done")
     if (done.isFile && out.isFile && out.length() > 64L) return out
@@ -3048,7 +3082,15 @@ private fun prepareWebDwgOpen(
         if (patched != null) {
             val baseName = source.nameWithoutExtension.ifBlank { "drawing" }
             // 以 .dxf 结尾：前端据此跳过 wasm DWG 转换，直接走 DXF 解析。
-            return PreparedWebFile(patched, "$baseName.compat.dxf", key, false)
+            // ACEX 使用独立派生键，首次生成后二次直接走闪电缓存。
+            return PreparedWebFile(
+                file = patched,
+                displayName = "$baseName.compat.dxf",
+                key = key,
+                canWriteDxf = false,
+                sourceKey = key,
+                acexKey = tableAcexKey(key)
+            )
         }
     }
 
@@ -3511,6 +3553,10 @@ internal object WebAcexStore {
                 name.startsWith("$sha-") || name.startsWith("${sha}_") || name.startsWith("$sha|")
             }
             if (match) runCatching { folder.deleteRecursively() }
+        }
+        // 物化通道的派生 ACEX 键不含原 SHA 前缀，按确定性别名一并清理。
+        targets.forEach { sha ->
+            runCatching { delete(context, tableAcexKey(sha)) }
         }
     }
 
