@@ -77,6 +77,13 @@ class CadView @JvmOverloads constructor(
     var doc: CadDocument? = null
         private set
 
+    /**
+     * 绘制侧诊断计数（只读旁路）：对照"解析出多少"与"实际提交画布多少"，
+     * 定位墙线卡在索引回调 / 布局过滤 / 图层过滤 / 路径生成 / 实际绘制哪一步。
+     * 每帧重绘前在 renderScene 重置，诊断面板读取最近一帧的值。
+     */
+    val drawDiag = DrawDiagStats()
+
     var mode: Mode = Mode.PAN
         private set
 
@@ -647,6 +654,7 @@ class CadView @JvmOverloads constructor(
     }
 
     private fun renderScene(canvas: Canvas) {
+        drawDiag.reset()
         canvas.drawPaint(bgPaint)
         if (showGrid) drawGrid(canvas)
 
@@ -973,9 +981,16 @@ class CadView @JvmOverloads constructor(
         }
 
         fun emit(e: CadEntity, b: Bounds?) {
-            if (applyLayoutMask && !allowed(d, e)) return
+            drawDiag.indexEmitted++
+            if (applyLayoutMask && !allowed(d, e)) {
+                drawDiag.layoutFiltered++
+                return
+            }
             val layer = d.layerOf(e.layer)
-            if (!layer.visible) return
+            if (!layer.visible) {
+                drawDiag.layerFiltered++
+                return
+            }
             // 体量离谱的垃圾几何不画（v1.0.16）：它们的边线会横穿整个屏幕
 // 合法的超长线、细线也可能是图纸内容；由视口索引和 Canvas 裁剪控制绘制范围，不能按尺寸静默丢弃。
             when (e) {
@@ -1027,11 +1042,24 @@ class CadView @JvmOverloads constructor(
                 }
 
                 else -> {
+                    val typeKey = when (e) {
+                        is LineEntity -> "Line"
+                        is PolylineEntity -> "Polyline"
+                        is ArcEntity -> "Arc"
+                        is CircleEntity -> "Circle"
+                        else -> e::class.simpleName ?: "其他"
+                    }
+                    val typeStat = drawDiag.byType.getOrPut(typeKey) { DrawDiagStats.TypeStat() }
                     val path = pathRenderer.pathFor(e)
-                    if (path != null) {
+                    if (path == null) {
+                        drawDiag.pathNull++
+                        typeStat.pathNull++
+                    } else {
                         strokePaint.color = entityColor(e, layer)
                         strokePaint.strokeWidth = max(1.1f / unit, layer.lineWeight * 1.6f / unit)
                         canvas.drawPath(path, strokePaint)
+                        drawDiag.drew++
+                        typeStat.drew++
                     }
                 }
             }
@@ -2016,3 +2044,42 @@ class CadView @JvmOverloads constructor(
         hintCallback?.invoke(msg)
     }
 }
+
+/**
+ * 绘制侧诊断计数（只读旁路）：对照"解析出多少"与"实际提交画布多少"，
+ * 定位墙线卡在索引回调 / 布局过滤 / 图层过滤 / 路径生成 / 实际绘制哪一步。
+ */
+class DrawDiagStats {
+    /** 进入 emit 的实体次数（索引回调 / 遍历到的） */
+    var indexEmitted = 0
+
+    /** 被当前布局 mask 滤除 */
+    var layoutFiltered = 0
+
+    /** 被不可见图层滤除 */
+    var layerFiltered = 0
+
+    /** pathFor 返回空（路径生成失败） */
+    var pathNull = 0
+
+    /** 实际提交 drawPath 绘制 */
+    var drew = 0
+
+    /** 按几何类型细分（Line / Polyline / Arc / Circle） */
+    val byType = LinkedHashMap<String, TypeStat>()
+
+    class TypeStat {
+        var pathNull = 0
+        var drew = 0
+    }
+
+    fun reset() {
+        indexEmitted = 0
+        layoutFiltered = 0
+        layerFiltered = 0
+        pathNull = 0
+        drew = 0
+        byType.clear()
+    }
+}
+

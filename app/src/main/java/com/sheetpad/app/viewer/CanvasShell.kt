@@ -3,6 +3,7 @@ package com.sheetpad.app.viewer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -59,6 +60,7 @@ fun CanvasShell(
     onBack: () -> Unit,
     actions: List<ViewerAction> = emptyList(),
     onSwitchEngine: (() -> Unit)? = null,
+    onDiagnostics: (() -> Unit)? = null,
     progress: Float? = null,
     progressLabel: String? = null,
     // v1.2.06：返回按钮右侧的附加控件槽位（缓存方式入口）；为空时布局与旧版完全一致。
@@ -71,16 +73,16 @@ fun CanvasShell(
     Box(Modifier.fillMaxSize().background(Color(0xFF0B1013))) {
         content()
 
-        Row(
+        Box(
             Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .height(42.dp)
         ) {
-            // v1.0.11：浮钮换成与底部工具条同一套深色胶囊底 + 天青图标
+            // 左组：返回 + 缓存/内核入口
             Row(
+                Modifier.align(Alignment.CenterStart),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -100,8 +102,27 @@ fun CanvasShell(
                 leftLeading?.invoke()
             }
 
+            // 中间：诊断胶囊（与 Web 查看页一致）
+            if (onDiagnostics != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(SHELL_CHIP_BG)
+                        .border(BorderStroke(1.dp, SHELL_CHIP_LINE), RoundedCornerShape(21.dp))
+                        .clickable(onClick = onDiagnostics)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("诊断", fontSize = 12.sp, color = Palette.sub)
+                }
+            }
+
+            // 右组：内核切换 + 更多
             if (onSwitchEngine != null || actions.isNotEmpty()) {
                 Row(
+                    Modifier.align(Alignment.CenterEnd),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {

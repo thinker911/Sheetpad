@@ -83,6 +83,7 @@ import com.hongqi.cadtouch.io.CadFileIo
 import com.hongqi.cadtouch.model.CadDocument
 import com.hongqi.cadtouch.model.CadLayer
 import com.hongqi.cadtouch.view.CadView
+import com.hongqi.cadtouch.view.DrawDiagStats
 import com.sheetpad.app.R
 import com.sheetpad.app.data.DerivedCache
 import com.sheetpad.app.data.ViewerPrefs
@@ -114,10 +115,14 @@ class CadActivity : ComponentActivity() {
                 .putExtra(EXTRA_NAME, name)
     }
 
+    /** 打开的源文件，供顶栏「分享」使用；外部打开/缓存副本会在分享时复制到 cache/shared。 */
+    private var sourceFile: File? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra(EXTRA_PATH) ?: run { finish(); return }
         val name = intent.getStringExtra(EXTRA_NAME) ?: File(path).name
+        sourceFile = File(path)
         val isDwg = name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)
         // v1.2.14：极速包只存在于 Web 链路。手动把默认缓存设为“极速包”时，DWG 必须走 Web 页，
         // 否则即使选了极速包也永远生成/命中不到（DXF 仍按格式路由走原生，不受影响）。
@@ -132,9 +137,31 @@ class CadActivity : ComponentActivity() {
         }
         setContent {
             SheetpadTheme {
-                CadScreen(path = path, name = name, onBack = { finish() })
+                CadScreen(path = path, name = name, onBack = { finish() }, onShare = { shareSourceFile() })
             }
         }
+    }
+
+    /**
+     * 看图页顶栏「分享」：库内原件在 FileProvider 的 sheetpad/ 下可直接分享；
+     * 外部打开/缓存副本先复制到 cache/shared（file_paths 已声明），避免路径未暴露导致分享失败。
+     */
+    private fun shareSourceFile() {
+        val src = sourceFile
+        if (src == null || !src.isFile || src.length() <= 0L) return
+        val canDirect = runCatching { src.canonicalPath.contains("/sheetpad/") }.getOrDefault(false)
+        val target = if (canDirect) {
+            src
+        } else {
+            val dir = File(cacheDir, "shared").apply { mkdirs() }
+            val safe = src.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "drawing.dwg" }
+            val out = File(dir, safe)
+            runCatching {
+                src.inputStream().use { input -> out.outputStream().use { output -> input.copyTo(output) } }
+                out
+            }.getOrNull() ?: return
+        }
+        com.sheetpad.app.data.ShareActions.shareFiles(this, listOf(target))
     }
 }
 
@@ -1420,7 +1447,7 @@ private fun briefLoadingText(status: String?): String? {
 }
 
 @Composable
-private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
+private fun CadScreen(path: String, name: String, onBack: () -> Unit, onShare: () -> Unit) {
     val context = LocalContext.current
     val cache = remember { DerivedCache(context) }
 
@@ -1429,7 +1456,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
     var status by remember { mutableStateOf("正在打开…") }
     var progress by remember { mutableStateOf<Float?>(null) }
     var cadView by remember { mutableStateOf<CadView?>(null) }
-    var panel by remember { mutableStateOf(0) }          // 0 收起 / 1 图层 / 2 布局
+    var panel by remember { mutableStateOf(0) }          // 0 收起 / 1 图层 / 2 布局 / 3 诊断
     var measure by remember { mutableStateOf(false) }
     var measureCount by remember { mutableStateOf(0) }
     var activeLayout by remember { mutableStateOf<String?>(null) }
@@ -1546,6 +1573,10 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
         onBack = onBack,
         progress = if (doc == null && error == null) progress else null,
         progressLabel = if (doc == null && error == null) status else null,
+        onDiagnostics = { panel = if (panel == 3) 0 else 3 },
+        actions = listOf(
+            ViewerAction(label = "分享", iconRes = R.drawable.ic_share, onClick = onShare)
+        ),
         onSwitchEngine = if (name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)) {
             {
                 ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
@@ -1640,7 +1671,6 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     if (!measure) cadView?.clearMeasure()
                 },
                 onLayout = { panel = if (panel == 2) 0 else 2 },
-                onDiag = { panel = if (panel == 3) 0 else 3 },
                 onClearMeasure = {
                     cadView?.clearMeasure()
                     measureCount = 0
@@ -1676,7 +1706,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     }
                 )
 
-                3 -> DiagnosticsPanel(loaded, diagWarnings, activeLayout)
+                3 -> DiagnosticsPanel(loaded, diagWarnings, activeLayout, cadView?.drawDiag)
             }
         }
 
@@ -1817,7 +1847,6 @@ private fun BoxScope.CadTools(
     onLayer: () -> Unit,
     onMeasure: () -> Unit,
     onLayout: () -> Unit,
-    onDiag: (() -> Unit)? = null,
     onClearMeasure: () -> Unit
 ) {
     Column(
@@ -1864,9 +1893,6 @@ private fun BoxScope.CadTools(
             ToolCell(R.drawable.ic_layer, "图层", panel == 1, onLayer)
             ToolCell(R.drawable.ic_measure, "测量", measure, onMeasure)
             ToolCell(R.drawable.ic_layout, "布局", panel == 2, onLayout)
-            if (onDiag != null) {
-                ToolCell(R.drawable.ic_diag, "诊断", panel == 3, onDiag)
-            }
         }
     }
 }
@@ -2109,7 +2135,8 @@ private fun BoxScope.LayoutPanel(
 private fun BoxScope.DiagnosticsPanel(
     doc: CadDocument,
     warnings: List<String>,
-    activeLayout: String?
+    activeLayout: String?,
+    diagStats: DrawDiagStats?
 ) {
     val typeCount = LinkedHashMap<String, Int>()
     val layerCount = HashMap<String, Int>()
@@ -2146,6 +2173,18 @@ private fun BoxScope.DiagnosticsPanel(
             DiagLine("图层数", "${doc.layers.size}")
             DiagLine("文字样式", "${doc.textStyles.size}")
             DiagLine("当前布局", activeLayout ?: "模型空间")
+
+            diagStats?.let { s ->
+                DiagSection("绘制侧 · 最近一帧")
+                DiagLine("索引回调", "${s.indexEmitted}")
+                DiagLine("布局滤除", "${s.layoutFiltered}")
+                DiagLine("图层滤除", "${s.layerFiltered}")
+                DiagLine("路径生成失败", "${s.pathNull}")
+                DiagLine("实际画出", "${s.drew}")
+                s.byType.forEach { (k, t) ->
+                    DiagLine(k, "画出 ${t.drew} · 失败 ${t.pathNull}")
+                }
+            }
 
             DiagSection("按类型")
             typeCount.forEach { (k, v) -> DiagLine(k, "$v") }
