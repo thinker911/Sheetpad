@@ -200,6 +200,9 @@ private const val ACEX_ADOPT_SLOW_SECONDS = 8.0
  */
 private const val ACEX_EXPORT_DELAY_MS = 600L
 
+/** v1.2.29：前端因持续操作/未就绪放弃打包时，原生侧最多自动重试次数。 */
+private const val ACEX_EXPORT_MAX_ATTEMPTS = 3
+
 /** v1.2.14：图纸加载完成即生成极速包，不再等“空闲”或固定 40s；前端只保留极短手势静默窗口。 */
 
 class WebDwgShellActivity : ComponentActivity() {
@@ -719,6 +722,54 @@ class WebDwgShellActivity : ComponentActivity() {
         return true
     }
 
+    /**
+     * v1.2.29：调用前端 ACEX 打包并读取其同步返回状态。前端会先等几何稳定、再等手势
+     * 静默；用户持续拖动时返回 user-kept-interacting。把结果写进诊断日志，并对可恢复
+     * 原因做有限次重试，避免“手动选了极速缓存却静默不生成、也无提示”。
+     */
+    private fun requestAcexExport(key: String, reason: String, attempt: Int) {
+        if (isFinishing || acexMode || cacheKey != key) return
+        appendLog("acex export scheduled ($reason, attempt=$attempt)")
+        val js = "window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(key)})"
+        evalString(js) { raw ->
+            if (isFinishing || acexMode || cacheKey != key) return@evalString
+            val text = raw?.trim().orEmpty()
+            if (text.isBlank() || text == "null") {
+                appendLog("acex export result: no-response")
+                scheduleAcexRetry(key, reason, attempt, "no-response")
+                return@evalString
+            }
+            val code = runCatching {
+                val obj = JSONObject(text)
+                if (obj.optBoolean("ok", false)) "ok" else obj.optString("reason", "unknown")
+            }.getOrDefault("bad-json:${text.take(80)}")
+            appendLog("acex export result: $code")
+            if (code != "ok") scheduleAcexRetry(key, reason, attempt, code)
+        }
+    }
+
+    private fun scheduleAcexRetry(
+        key: String,
+        baseReason: String,
+        attempt: Int,
+        failReason: String
+    ) {
+        if (attempt >= ACEX_EXPORT_MAX_ATTEMPTS) {
+            appendLog("acex export give up after $attempt attempts ($failReason)")
+            return
+        }
+        // running 表示上一次调用仍在前端等待静默或打包中，不能并发再发起。
+        if (failReason == "running") return
+        val delayMs = when (failReason) {
+            "not-ready", "no-response" -> 5_000L
+            else -> 15_000L // user-kept-interacting / busy / geometry 等：留出停手时间
+        }
+        appendLog("acex export retry in ${delayMs / 1000}s ($failReason)")
+        mainHandler.postDelayed({
+            requestAcexExport(key, "$baseReason/retry", attempt + 1)
+        }, delayMs)
+    }
+
     /** v1.2.05：登记一种已可用缓存；首个登记的类型作为当前方式。 */
     private fun addCacheKind(kind: Int, asCurrent: Boolean = false) {
         availableCacheKinds = availableCacheKinds or kind
@@ -1121,10 +1172,13 @@ class WebDwgShellActivity : ComponentActivity() {
                 else -> null
             }
             val adoptWanted = ACEX_ENABLED && adoptReason != null
-            val acexAllowed = adoptWanted &&
-                WebAcexExportPolicy.shouldAutoExport(applicationContext, key)
+            // v1.2.29：手动指定极速缓存是用户显式选择，不被自动失败退避挡住；
+            // 自动（大图/二次打开/慢首帧）策略仍按 WebAcexExportPolicy 冷却。
+            val policyBlocked = adoptWanted && !manualAcexAll &&
+                !WebAcexExportPolicy.shouldAutoExport(applicationContext, key)
+            val acexAllowed = adoptWanted && !policyBlocked
 
-            if (adoptWanted && !acexAllowed) {
+            if (policyBlocked) {
                 val mins = WebAcexExportPolicy.backoffRemainingMs(applicationContext, key) / 60000L
                 appendLog("acex export backed off ($adoptReason), retry after ${mins}min")
             } else if (acexAllowed) {
@@ -1132,9 +1186,9 @@ class WebDwgShellActivity : ComponentActivity() {
                 // v1.2.14：加载完成即打包，不再按大小/空闲延迟。是否真的可以打包由前端判断：
                 // 几何转换稳定（entity 计数连续稳定）后才动手，避免导出半成品极速包。
                 val delay = ACEX_EXPORT_DELAY_MS
+                val reason = adoptReason ?: "auto"
                 mainHandler.postDelayed({
-                    appendLog("acex export scheduled ($adoptReason, delay=${delay}ms)")
-                    evalString("window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(acexKey)})")
+                    requestAcexExport(acexKey, reason, 1)
                 }, delay)
             }
 
@@ -2971,10 +3025,11 @@ private fun copySourceToWebCache(context: Context, source: File, key: String): F
     return target
 }
 
-// v2：在表格 INSERT 之外增加 LEADER->LWPOLYLINE 引线物化；产物/缓存键与 v1 隔离。
-private const val WEB_TABLE_DXF_SCHEMA = "table-materialize-v2"
-private const val WEB_TABLE_DXF_LEADER_VERSION = "leader-polyline-v1"
+// v3：引线补实体线型比例 48/标高 38、PLINEGEN 连续线型；产物/ACEX 键与旧版隔离。
+private const val WEB_TABLE_DXF_SCHEMA = "table-materialize-v3"
+private const val WEB_TABLE_DXF_LEADER_VERSION = "leader-ltscale-v2"
 private const val WEB_TABLE_DXF_SCHEMA_V1 = "table-materialize-v1"
+private const val WEB_TABLE_DXF_SCHEMA_V2 = "table-materialize-v2"
 
 private fun webTableDxfDir(context: Context): File =
     File(context.filesDir, "web-table-dxf").apply { mkdirs() }
@@ -2996,6 +3051,8 @@ private fun deletePatchedTableDxf(context: Context, key: String) {
     File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.done").delete()
     File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V1.dxf").delete()
     File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V1.done").delete()
+    File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V2.dxf").delete()
+    File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V2.done").delete()
     File(dir, "$key.raw.dxf.part").delete()
 }
 
@@ -3006,10 +3063,12 @@ private fun deletePatchedTableDxf(context: Context, key: String) {
  */
 private fun materializedTableDxf(context: Context, source: File, key: String): File? {
     val dir = webTableDxfDir(context)
-    // v2 生成前清掉同图 v1 大产物（实测单份 200MB+），避免新旧产物与 raw 同时占满空间。
+    // 新版本生成前清掉同图旧版大产物（实测单份 200MB+），避免新旧产物与 raw 同时占满空间。
     runCatching {
-        File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V1.dxf").delete()
-        File(dir, "$key.$WEB_TABLE_DXF_SCHEMA_V1.done").delete()
+        listOf(WEB_TABLE_DXF_SCHEMA_V1, WEB_TABLE_DXF_SCHEMA_V2).forEach { old ->
+            File(dir, "$key.$old.dxf").delete()
+            File(dir, "$key.$old.done").delete()
+        }
     }
     val out = File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.dxf")
     val done = File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.done")

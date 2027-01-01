@@ -69,6 +69,7 @@ object DxfTableMaterializer {
                 var linetype: String? = null
                 var color: String? = null
                 var lineweight: String? = null
+                var linetypeScale: String? = null
                 var paperSpace = false
                 var owner: String? = null
                 var nx = "0.0"
@@ -85,6 +86,7 @@ object DxfTableMaterializer {
                 // LEADER -> LWPOLYLINE 专有
                 val leaderPoints = ArrayList<Pair<String, String>>()
                 var pendingLeaderX: String? = null
+                var leaderElevation: String? = null
 
                 fun writePair(code: String, value: String?) {
                     writer.write(code)
@@ -99,6 +101,7 @@ object DxfTableMaterializer {
                     linetype = null
                     color = null
                     lineweight = null
+                    linetypeScale = null
                     paperSpace = false
                     owner = null
                     nx = "0.0"
@@ -111,6 +114,7 @@ object DxfTableMaterializer {
                     rotation = "0.0"
                     leaderPoints.clear()
                     pendingLeaderX = null
+                    leaderElevation = null
                 }
 
                 fun flushTableInsert() {
@@ -155,9 +159,14 @@ object DxfTableMaterializer {
                     linetype?.let { writePair("6", it) }
                     color?.let { writePair("62", it) }
                     lineweight?.let { writePair("370", it) }
+                    // 48 实体线型比例：必须透传，否则在 $LTSCALE=50 的图上虚线间隔被放大，
+                    // 视觉上变成彼此断开的稀疏线段。
+                    linetypeScale?.let { writePair("48", it) }
                     writePair("100", "AcDbPolyline")
                     writePair("90", leaderPoints.size.toString())
-                    writePair("70", "0")
+                    // 70 bit7(128)=PLINEGEN：线型沿整条多段线连续生成，避免折点处相位重置断口。
+                    writePair("70", "128")
+                    leaderElevation?.let { writePair("38", it) }
                     leaderPoints.forEach { (px, py) ->
                         writePair("10", px)
                         writePair("20", py)
@@ -220,6 +229,7 @@ object DxfTableMaterializer {
                             "6" -> if (value.isNotBlank()) linetype = value
                             "62" -> color = value
                             "370" -> lineweight = value
+                            "48" -> if (value.isNotBlank()) linetypeScale = value
                             "67" -> paperSpace = (value == "1")
                             "330" -> if (owner == null && value.isNotBlank()) owner = value
                             "210" -> nx = value
@@ -245,6 +255,7 @@ object DxfTableMaterializer {
                                     if (px != null) leaderPoints.add(Pair(px, value))
                                     pendingLeaderX = null
                                 }
+                                "30" -> if (leaderElevation == null) leaderElevation = value
                             }
                         }
                     }
