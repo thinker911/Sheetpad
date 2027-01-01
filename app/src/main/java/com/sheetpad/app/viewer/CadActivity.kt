@@ -466,7 +466,12 @@ class WebDwgShellActivity : ComponentActivity() {
         val source = sourceFile ?: return
         Thread({
             val result = runCatching {
-                prepareWebDwgOpen(this, source, ignoreConvertedDxf = autoLargeCompat)
+                prepareWebDwgOpen(
+                    this,
+                    source,
+                    ignoreConvertedDxf = autoLargeCompat,
+                    materializeTables = autoLargeCompat
+                )
             }
             mainHandler.post {
                 result.onSuccess { prepared ->
@@ -550,6 +555,17 @@ class WebDwgShellActivity : ComponentActivity() {
         }
         acexMode = acexPackage != null
         if (acexMode) addCacheKind(KIND_ACEX, asCurrent = true)
+        // v1.2.27：表格物化试验走完整 DXF，不读也不留旧极速快照；后台清掉该图坏包。
+        if (autoLargeCompat) {
+            val acexKeyToDelete = cacheKey
+            Thread({
+                runCatching {
+                    if (acexKeyToDelete != null) {
+                        WebAcexStore.delete(applicationContext, acexKeyToDelete)
+                    }
+                }
+            }, "sheetpad-acex-purge").start()
+        }
         val web = createDwgCanvasWebView(
             context = this,
             file = file,
@@ -600,6 +616,23 @@ class WebDwgShellActivity : ComponentActivity() {
                 val key = cacheKey
                 if (cacheHit && !cacheFallbackUsed && source != null && key != null) {
                     cacheFallbackUsed = true
+                    if (autoLargeCompat) {
+                        // v1.2.27：物化 DXF 不被网页接受时，删掉试验产物，退回普通 DWG
+                        // 渲染（主图/引线完整），不再走会丢 Leader 的 wasm DXF 兼容转换。
+                        appendLog("patched table dxf failed; fallback normal web dwg")
+                        deletePatchedTableDxf(applicationContext, key)
+                        readyCheck?.let(mainHandler::removeCallbacks)
+                        startActivity(
+                            intent(
+                                this@WebDwgShellActivity,
+                                source,
+                                displayName,
+                                forceCompatDwg = false,
+                                disableAcex = true
+                            )
+                        )
+                        finish()
+                    } else {
                     appendLog("cached dxf failed; invalidate and retry source dwg")
                     WebDxfCacheStore.deleteKey(applicationContext, key)
                     startActivity(
@@ -611,6 +644,7 @@ class WebDwgShellActivity : ComponentActivity() {
                         )
                     )
                     finish()
+                    }
                 } else {
                     error = message
                     hideFirstFrameSnapshot()
@@ -626,7 +660,8 @@ class WebDwgShellActivity : ComponentActivity() {
                     probeWebTableBridge()
                 }
             },
-            acexDir = acexPackage
+            acexDir = acexPackage,
+            blockAcexWrite = autoLargeCompat
         )
         holder.addView(
             web,
@@ -2923,15 +2958,100 @@ private fun copySourceToWebCache(context: Context, source: File, key: String): F
     return target
 }
 
+private const val WEB_TABLE_DXF_SCHEMA = "table-materialize-v1"
+
+private fun webTableDxfDir(context: Context): File =
+    File(context.filesDir, "web-table-dxf").apply { mkdirs() }
+
+private fun deletePatchedTableDxf(context: Context, key: String) {
+    val dir = webTableDxfDir(context)
+    File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.dxf").delete()
+    File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.done").delete()
+    File(dir, "$key.raw.dxf.part").delete()
+}
+
+/**
+ * v1.2.27 B 方案：native 0.15 转 DXF -> 流式跳过 310 二进制并把 ACAD_TABLE
+ * 物化为普通 INSERT，产出网页可直接按 DXF 打开的修补文件。任何失败都返回 null，
+ * 由上层回退普通 DWG 链路，不阻断看图。
+ */
+private fun materializedTableDxf(context: Context, source: File, key: String): File? {
+    val dir = webTableDxfDir(context)
+    val out = File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.dxf")
+    val done = File(dir, "$key.$WEB_TABLE_DXF_SCHEMA.done")
+    if (done.isFile && out.isFile && out.length() > 64L) return out
+
+    // raw 与修补产物短暂共存（实测大图 raw≈241MB、产物同量级），外加源 DWG；预留充足空间。
+    if (dir.usableSpace < 700L * 1024 * 1024) {
+        Log.w("SheetpadTable", "skip materialize: low disk ${dir.usableSpace}")
+        return null
+    }
+
+    val raw = File(dir, "$key.raw.dxf.part")
+    return try {
+        val bridge = com.hongqi.cadtouch.io.DwgBridge
+        var code = bridge.dwgToDxf(source.absolutePath, raw.absolutePath)
+        if ((!raw.exists() || raw.length() == 0L)) {
+            System.gc()
+            System.runFinalization()
+            Thread.sleep(300)
+            code = bridge.dwgToDxf(source.absolutePath, raw.absolutePath)
+        }
+        if (!raw.exists() || raw.length() == 0L) {
+            Log.w("SheetpadTable", "dwgToDxf empty, code=$code")
+            raw.delete()
+            return null
+        }
+        val stats = DxfTableMaterializer.materialize(raw, out)
+        raw.delete()
+        if (!out.isFile || out.length() < 64L || stats.inserts <= 0) {
+            // 没有补出任何 INSERT（字段结构不符）时不启用该产物，避免无意义大文件。
+            Log.w("SheetpadTable", "materialize unusable: $stats")
+            out.delete()
+            done.delete()
+            return null
+        }
+        done.writeText(
+            JSONObject().apply {
+                put("schema", WEB_TABLE_DXF_SCHEMA)
+                put("sourceSize", source.length())
+                put("sourceMtime", source.lastModified())
+                put("tables", stats.tables)
+                put("inserts", stats.inserts)
+                put("outputBytes", stats.outputBytes)
+            }.toString()
+        )
+        Log.i("SheetpadTable", "patched dxf ready: $stats")
+        out
+    } catch (t: Throwable) {
+        Log.w("SheetpadTable", "materialize failed: ${t.message}")
+        runCatching { raw.delete() }
+        runCatching { out.delete() }
+        runCatching { done.delete() }
+        null
+    }
+}
+
 private fun prepareWebDwgOpen(
     context: Context,
     source: File,
-    ignoreConvertedDxf: Boolean = false
+    ignoreConvertedDxf: Boolean = false,
+    materializeTables: Boolean = false
 ): PreparedWebFile {
     if (!source.isFile || source.length() <= 0L) {
         throw java.io.FileNotFoundException(source.absolutePath)
     }
     val key = webSourceKey(source)
+
+    if (materializeTables) {
+        val patched = materializedTableDxf(context, source, key)
+        if (patched != null) {
+            val baseName = source.nameWithoutExtension.ifBlank { "drawing" }
+            // 以 .dxf 结尾：前端据此跳过 wasm DWG 转换，直接走 DXF 解析。
+            return PreparedWebFile(patched, "$baseName.compat.dxf", key, false)
+        }
+    }
+
     // v1.2.26：大图自动兼容时忽略此前由网页 JS 模型 dxfOut 落盘的缓存——
     // 那份模型可能同样把 ACAD_TABLE 写成空壳；本次强制用原始 DWG 走 C 层 dwg_write_dxf。
     val converted = if (ignoreConvertedDxf) {
@@ -3473,7 +3593,8 @@ private fun createDwgCanvasWebView(
     onCreated: (WebView) -> Unit,
     onFirstFrame: () -> Unit,
     acexDir: File? = null,
-    onChromeInset: (Float) -> Unit = {}
+    onChromeInset: (Float) -> Unit = {},
+    blockAcexWrite: Boolean = false
 ): WebView {
     val acexMode = acexDir != null
     val webView = WebView(context)
@@ -3572,6 +3693,8 @@ private fun createDwgCanvasWebView(
 
         @JavascriptInterface
         fun acexBegin(key: String?, fileCount: Int) {
+            // v1.2.27：表格物化 DXF 试验模式不生成极速快照，避免把未验证结果固化成闪电包。
+            if (blockAcexWrite) return
             // v1.2.14：极速包写盘只看“本次查看是否还有源文件上下文”，不再要求 DWG→DXF 写盘能力。
             // 小图纸打开时会立刻落一份原始 DXF 缓存，命中后 cacheWriterEnabled=false；
             // 旧判断会让已经缓存的图纸永远不再生成极速包（手动极速包模式尤其明显）。
@@ -3598,6 +3721,7 @@ private fun createDwgCanvasWebView(
 
         @JavascriptInterface
         fun acexFinish(key: String?, files: Int): Boolean {
+            if (blockAcexWrite) return true
             if (acexMode) return false
             val writer = acexWriter
             if (writer == null) {
