@@ -602,7 +602,8 @@ void writeLayers(Buf &b, Dwg_Data *dwg) {
         std::string nm = l ? utf8Field(l, "LAYER", "name") : std::string();
         b.str(nm.empty() ? "0" : nm.c_str());
         b.i32(l ? l->color.index : 7);
-        b.u8(l && l->on ? 1 : 0);
+        // 0.15 图层没有 on 字段，改为 !off（off=1 表示关闭）
+        b.u8(l && !l->off ? 1 : 0);
         b.u8(l && l->locked ? 1 : 0);
         b.f32(0.25f);
     }

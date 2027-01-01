@@ -4,7 +4,7 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.0.12**（CAD 画布去掉背景网格、布局归属改按块记录 owner 判定、缩放/平移手势走位图过渡消除抖动、布局面板标出各布局图元数）
+当前版本 **v1.2.22**（内置 LibreDWG 升级到 0.15，改善 R2018 与含天正自定义图元 DWG 的直读；DWG 失败提示按错误码区分内存不足 / 文件读取 / 版本或图元不支持，不再笼统误报"内存撑爆"）
 
 > CAD 内核来自 **[虹图 CAD](https://github.com/wch887292/hongtu-cad)**，感谢原作者以 GPL-3.0 开源。
 

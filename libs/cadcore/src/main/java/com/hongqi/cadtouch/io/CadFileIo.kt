@@ -189,19 +189,7 @@ class CadFileIo {
             // 个别段缺失）文本照样写出来了。老实现只要非 0 就抛错，等于把一份能用的 DXF 判死，
             // 38MB 天正图就是这么被挡在门外的。改成"文件有内容就继续解析"。
             if (!dxfFile.exists() || dxfFile.length() == 0L) {
-                // 100 以上是"读取阶段就断了"（1000 位 = INTERNALERROR），
-                // 跟加密/版本不对是两回事，提示要分开，不然用户会一直去试另存 DXF。
-                val readStageFailed = code >= 100
-                throw IOException(
-                    if (readStageFailed) {
-                        "这份图纸太大，DWG 解码库（LibreDWG）在手机上没读完（错误码 $code）。\n" +
-                            "已经自动重试过一次仍然失败，通常是图纸里的图元量把内存撑爆了。\n" +
-                            "临时办法：在电脑上把这张图另存为 DXF（或只导出当前楼层的平面）后再打开。"
-                    } else {
-                        "DWG 解析失败（错误码 $code），可能是加密图纸或不受支持的版本。\n" +
-                            "临时办法：在电脑上另存为 DXF 后再打开，其它功能不受影响。"
-                    }
-                )
+                throw IOException(dwgConvertFailureMessage(code))
             }
             // LibreDWG 写长文字时按 250 字节切块（组码 3），切点会落在汉字中间：
             // 一个汉字变成「半个字节序列 + \r\n  3\r\n + 剩下的字节」，解码出来就是两个 U+FFFD，
@@ -335,6 +323,33 @@ class CadFileIo {
     // 这里只保留"打开包内某个条目"的入口（见上面的 openArchiveItem）。
 
     // ------------------------------------------------------------ 内部工具
+
+    /**
+     * 把 LibreDWG 的失败码翻译成用户能看懂的分类提示。
+     *
+     * C++ 桥在读阶段失败时返回 `100 + err`（err 是 dwg.h 里的位掩码），101/102 是写临时文件失败。
+     * 位掩码见 dwg.h Dwg_Error：8192 OUTOFMEM 内存不足；4096 IOERROR 文件读写失败；
+     * 其余位（INVALIDDWG / INVALIDTYPE / INVALIDEED / UNHANDLEDCLASS …）多为图纸版本过新、
+     * 含不认识的自定义图元（如天正对象）或格式不兼容。早期版本把 100 以上一律说成"内存撑爆"，
+     * 但像 3492 并不含 OUTOFMEM 位，实际是解码不兼容，不能按内存问题误导用户。
+     */
+    private fun dwgConvertFailureMessage(code: Int): String {
+        val err = if (code >= 100) code - 100 else code
+        val isIoFailure = code == 101 || code == 102 || (err and 4096) != 0
+        val isOutOfMem = (err and 8192) != 0
+        return when {
+            isOutOfMem ->
+                "图纸太大，解码时内存不够（错误码 $code）。\n" +
+                    "已自动重试过一次仍失败，通常是图元量太多。\n" +
+                    "建议在电脑上先另存为 DXF，或只导出当前楼层的平面后再打开。"
+            isIoFailure ->
+                "图纸文件读取失败（错误码 $code），可能被占用、路径不可读，或文件拷贝不完整。\n" +
+                    "请确认文件已完整拷贝、未加密后再试；必要时在电脑上另存为 DXF 再打开。"
+            else ->
+                "这张图的版本或自定义图元（如天正对象）当前解码库读不出来（错误码 $code），不一定是文件损坏。\n" +
+                    "建议在电脑上另存为 DXF（或天正先导出 T3 / 存为低版本 DWG）后再打开，其它功能不受影响。"
+        }
+    }
 
     /** SHA-256 + 转换缓存版本；不使用文件名或长度作为缓存身份。 */
     private fun dwgCacheKey(file: File): String {
