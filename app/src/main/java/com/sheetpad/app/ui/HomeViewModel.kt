@@ -181,7 +181,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val badges = HashMap<String, Int>()
                 shas.forEach { sha ->
                     var mask = 0
-                    if (runCatching { WebAcexStore.has(getApplication(), sha) }.getOrDefault(false)) {
+                    if (runCatching { WebAcexStore.hasAcexForSource(getApplication(), sha) }.getOrDefault(false)) {
                         mask = mask or BADGE_ACEX
                     }
                     if (runCatching { cache.has(sha) }.getOrDefault(false)) {

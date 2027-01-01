@@ -290,6 +290,15 @@ class WebDwgShellActivity : ComponentActivity() {
     /** ACEX 网页底部工具条实测占位（dp），用于把完成提示停在工具条上方 3dp。 */
     private var acexChromeDp by mutableStateOf(0f)
 
+    /**
+     * 闪电缓存导出进行中：图纸完整显示后顶部进度条按此显示。
+     * acexProgress 为 null 表示进度未知（前端还在等几何稳定/手势静默），0~1 为按文件完成比例。
+     */
+    private var acexBusy by mutableStateOf(false)
+    private var acexProgress by mutableStateOf<Float?>(null)
+    private var acexTotalFiles = 0
+    private var acexDoneFiles = 0
+
     /** 首帧快照（v1.1.0）：上次渲染画面先顶上屏，真场景建好后再淡出。 */
     private var snapshotView: ImageView? = null
     private var snapshotCaptureRequested = false
@@ -407,6 +416,8 @@ class WebDwgShellActivity : ComponentActivity() {
                         },
                         acexMode = acexMode,
                         acexChromeDp = acexChromeDp,
+                        acexBusy = acexBusy,
+                        acexProgress = acexProgress,
                         cacheKinds = availableCacheKinds,
                         currentCacheKind = currentCacheKind,
                         onSelectCache = ::selectCacheKind,
@@ -589,9 +600,17 @@ class WebDwgShellActivity : ComponentActivity() {
             onLog = { message ->
                 appendLog(message)
                 // v1.2.05：极速包本次固化成功，缓存菜单立即多出“极速缓存”，无需重进页面。
-                if (message.contains("package saved")) addCacheKind(KIND_ACEX)
+                // v1.2.30：完成后直接切到极速缓存图标，并收起导出进度条。
+                if (message.contains("package saved")) {
+                    markAcexExportBusy(false)
+                    addCacheKind(KIND_ACEX, asCurrent = true)
+                }
             },
             onChromeInset = { dp -> acexChromeDp = dp },
+            onAcexBegin = ::onAcexExportBegin,
+            onAcexFileDone = ::onAcexFileDone,
+            onAcexFinished = ::onAcexExportFinished,
+            onAcexAborted = ::onAcexExportAborted,
             onWasmFailed = { detail ->
                 appendLog("wasm unavailable: $detail")
                 val source = sourceFile
@@ -729,6 +748,7 @@ class WebDwgShellActivity : ComponentActivity() {
      */
     private fun requestAcexExport(key: String, reason: String, attempt: Int) {
         if (isFinishing || acexMode || cacheKey != key) return
+        markAcexExportBusy(true)
         appendLog("acex export scheduled ($reason, attempt=$attempt)")
         val js = "window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(key)})"
         evalString(js) { raw ->
@@ -755,6 +775,7 @@ class WebDwgShellActivity : ComponentActivity() {
         failReason: String
     ) {
         if (attempt >= ACEX_EXPORT_MAX_ATTEMPTS) {
+            markAcexExportBusy(false)
             appendLog("acex export give up after $attempt attempts ($failReason)")
             return
         }
@@ -775,6 +796,33 @@ class WebDwgShellActivity : ComponentActivity() {
         availableCacheKinds = availableCacheKinds or kind
         if (asCurrent || currentCacheKind == 0) currentCacheKind = kind
     }
+
+    /** 进入/退出闪电缓存导出流程；退出时清空比例进度。 */
+    private fun markAcexExportBusy(busy: Boolean) {
+        acexBusy = busy
+        if (!busy) acexProgress = null
+    }
+
+    /** 前端开始打包：拿到文件总数，进度条从 0 开始。 */
+    private fun onAcexExportBegin(total: Int) {
+        acexBusy = true
+        acexTotalFiles = total
+        acexDoneFiles = 0
+        acexProgress = if (total > 0) 0f else null
+    }
+
+    /** 打包完成一个分块文件，按比例推进进度条。 */
+    private fun onAcexFileDone() {
+        if (acexTotalFiles <= 0) return
+        acexDoneFiles++
+        acexProgress = (acexDoneFiles.toFloat() / acexTotalFiles).coerceIn(0f, 1f)
+    }
+
+    /** 打包结束（成功/拒绝），收起进度条。 */
+    private fun onAcexExportFinished(ok: Boolean) = markAcexExportBusy(false)
+
+    /** 打包中止，收起进度条。 */
+    private fun onAcexExportAborted() = markAcexExportBusy(false)
 
     private fun onCacheIconSingle(kind: Int) {
         note = when (kind) {
@@ -1185,6 +1233,8 @@ class WebDwgShellActivity : ComponentActivity() {
                 val acexKey = key
                 // v1.2.14：加载完成即打包，不再按大小/空闲延迟。是否真的可以打包由前端判断：
                 // 几何转换稳定（entity 计数连续稳定）后才动手，避免导出半成品极速包。
+                // v1.2.30：调度后顶部进度条即开始显示，让用户知道闪电缓存正在生成。
+                markAcexExportBusy(true)
                 val delay = ACEX_EXPORT_DELAY_MS
                 val reason = adoptReason ?: "auto"
                 mainHandler.postDelayed({
@@ -1289,6 +1339,8 @@ private fun WebDwgShellOverlay(
     onShare: () -> Unit = {},
     acexMode: Boolean = false,
     acexChromeDp: Float = 0f,
+    acexBusy: Boolean = false,
+    acexProgress: Float? = null,
     cacheKinds: Int = 0,
     currentCacheKind: Int = 0,
     onSelectCache: (Int) -> Unit = {},
@@ -1344,18 +1396,30 @@ private fun WebDwgShellOverlay(
             // v1.2.03：短状态文案悬浮在诊断胶囊下方，不参与顶栏测量，避免左右圆钮被挤下移。
             val brief = if (ready) null else briefLoadingText(status)
             // 进度只保留主题色活动条，不画灰色轨道，顶部也不铺底色。
-            if (!ready) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = 1.dp, start = 14.dp, end = 14.dp)
-                        .fillMaxWidth()
-                        .height(2.5.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = Palette.accent,
-                    trackColor = Color.Transparent
-                )
+            // v1.2.30：图纸就绪后，闪电缓存导出中继续显示同款顶部进度条；比例未知时走不确定动画。
+            val barModifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 1.dp, start = 14.dp, end = 14.dp)
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .clip(RoundedCornerShape(2.dp))
+            if (!ready || acexBusy) {
+                val barProgress = acexProgress
+                if (!ready || barProgress == null) {
+                    LinearProgressIndicator(
+                        modifier = barModifier,
+                        color = Palette.accent,
+                        trackColor = Color.Transparent
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { barProgress },
+                        modifier = barModifier,
+                        color = Palette.accent,
+                        trackColor = Color.Transparent
+                    )
+                }
             }
             if (brief != null) {
                 Text(
@@ -3038,7 +3102,7 @@ private fun webTableDxfDir(context: Context): File =
  * 物化通道的独立 ACEX 命名空间：必须是 64 位 hex 以满足 ACEX 键校验。
  * 与普通 DWG/wasm 通道的原 SHA 键隔离，避免旧的缺表格/引线闪电包被命中或覆盖。
  */
-private fun tableAcexKey(sourceKey: String): String {
+internal fun tableAcexKey(sourceKey: String): String {
     val identity = "$WEB_TABLE_DXF_SCHEMA|$WEB_TABLE_DXF_LEADER_VERSION|$sourceKey"
     return MessageDigest.getInstance("SHA-256")
         .digest(identity.toByteArray(Charsets.UTF_8))
@@ -3562,6 +3626,10 @@ internal object WebAcexStore {
         return schema == ACEX_PACKAGE_SCHEMA
     }
 
+    /** 库内 SHA/外部键：原键包或物化通道派生键任一命中，都算有极速缓存（首页角标用）。 */
+    fun hasAcexForSource(context: Context, sourceKey: String): Boolean =
+        has(context, sourceKey) || has(context, tableAcexKey(sourceKey))
+
     /** 包很占地方（大图十几 MB 起），超出预算按最近使用时间从旧到新删。 */
     fun trimToBudget(context: Context, maxBytes: Long = 1_500L * 1024L * 1024L) {
         val root = File(context.filesDir, ACEX_DIR_NAME)
@@ -3622,7 +3690,7 @@ internal object WebAcexStore {
     /** 首页角标：在给定 SHA 中找出已有合法极速包的集合。 */
     fun cachedShas(context: Context, shas: Collection<String>): Set<String> {
         if (shas.isEmpty()) return emptySet()
-        return shas.filter { sha -> runCatching { has(context, sha) }.getOrDefault(false) }.toSet()
+        return shas.filter { sha -> runCatching { hasAcexForSource(context, sha) }.getOrDefault(false) }.toSet()
     }
 }
 
@@ -3697,6 +3765,10 @@ private fun createDwgCanvasWebView(
     onWasmFailed: (String) -> Unit = {},
     onCreated: (WebView) -> Unit,
     onFirstFrame: () -> Unit,
+    onAcexBegin: (Int) -> Unit = {},
+    onAcexFileDone: () -> Unit = {},
+    onAcexFinished: (Boolean) -> Unit = {},
+    onAcexAborted: () -> Unit = {},
     acexDir: File? = null,
     onChromeInset: (Float) -> Unit = {},
     blockAcexWrite: Boolean = false
@@ -3806,6 +3878,7 @@ private fun createDwgCanvasWebView(
             if (acexMode || cacheKey == null || key != cacheKey) return
             acexWriter?.abort("restart")
             acexWriter = WebAcexWriter(context, key).also { it.begin(fileCount) }
+            onAcexBegin(fileCount)
         }
 
         @JavascriptInterface
@@ -3822,6 +3895,7 @@ private fun createDwgCanvasWebView(
         @JavascriptInterface
         fun acexFileEnd(path: String?) {
             acexWriter?.fileEnd(path)
+            onAcexFileDone()
         }
 
         @JavascriptInterface
@@ -3831,17 +3905,26 @@ private fun createDwgCanvasWebView(
             val writer = acexWriter
             if (writer == null) {
                 WebAcexExportPolicy.recordFailure(context, cacheKey)
-                webView.post { onLog("acex-policy: finish without writer, failure recorded") }
+                webView.post {
+                    onLog("acex-policy: finish without writer, failure recorded")
+                    onAcexFinished(false)
+                }
                 return false
             }
             acexWriter = null
             val ok = writer.finish(key, files)
             if (ok) {
                 WebAcexExportPolicy.recordSuccess(context, cacheKey)
-                webView.post { onLog("acex-policy: package saved, backoff cleared") }
+                webView.post {
+                    onLog("acex-policy: package saved, backoff cleared")
+                    onAcexFinished(true)
+                }
             } else {
                 WebAcexExportPolicy.recordFailure(context, cacheKey)
-                webView.post { onLog("acex-policy: finish rejected, failure recorded") }
+                webView.post {
+                    onLog("acex-policy: finish rejected, failure recorded")
+                    onAcexFinished(false)
+                }
             }
             return ok
         }
@@ -3851,6 +3934,7 @@ private fun createDwgCanvasWebView(
             acexWriter?.abort(reason)
             acexWriter = null
             if (acexMode) return
+            onAcexAborted()
             val r = reason.orEmpty()
             // 前端“用户持续操作/繁忙跳过”不经过 abort；这里再防御一层，避免误计失败。
             if (r.contains("user-kept-interacting") || r.contains("busy", ignoreCase = true)) return
