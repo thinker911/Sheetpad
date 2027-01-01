@@ -1437,6 +1437,8 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
     var note by remember { mutableStateOf<String?>(null) }
     // 长告警（例如天正对象缺失）挂在图层/布局面板底部，不抢提示条的位置
     var warnText by remember { mutableStateOf<String?>(null) }
+    // v1.2.23 临时诊断：解析告警原样保留，供原生诊断面板对照（基准图 warnings=1）
+    var diagWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
 
     // v1.2.06：返回旁缓存方式图标。仅 DWG 链路存在极速/Web 转换缓存；磁盘探测到任一才显示。
     val isDwg = name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)
@@ -1476,6 +1478,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
             val cached = withContext(Dispatchers.IO) { cache.load(sha) }
             if (cached != null) {
                 doc = cached
+                diagWarnings = emptyList()
                 status = "${cached.entities.size} 个图形 · ${cached.sourceFormat} · 已用缓存"
                 progress = null
                 return@LaunchedEffect
@@ -1496,6 +1499,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
             when (opened) {
                 is CadFileIo.OpenResult.Drawing -> {
                     doc = opened.doc
+                    diagWarnings = opened.warnings
                     status = "${opened.doc.entities.size} 个图形 · ${opened.doc.sourceFormat}"
                     // v1.0.33：把解析告警里最要紧的一条回显出来（原来攒了 warnings 但一条都没给用户看）。
                     // 这份图最典型的是"含天正自定义对象、没有代理图形"——平面图成片消失就是这么来的，
@@ -1636,6 +1640,7 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                     if (!measure) cadView?.clearMeasure()
                 },
                 onLayout = { panel = if (panel == 2) 0 else 2 },
+                onDiag = { panel = if (panel == 3) 0 else 3 },
                 onClearMeasure = {
                     cadView?.clearMeasure()
                     measureCount = 0
@@ -1670,6 +1675,8 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit) {
                         note = "已切到「$layoutName」"
                     }
                 )
+
+                3 -> DiagnosticsPanel(loaded, diagWarnings, activeLayout)
             }
         }
 
@@ -1810,6 +1817,7 @@ private fun BoxScope.CadTools(
     onLayer: () -> Unit,
     onMeasure: () -> Unit,
     onLayout: () -> Unit,
+    onDiag: (() -> Unit)? = null,
     onClearMeasure: () -> Unit
 ) {
     Column(
@@ -1856,6 +1864,9 @@ private fun BoxScope.CadTools(
             ToolCell(R.drawable.ic_layer, "图层", panel == 1, onLayer)
             ToolCell(R.drawable.ic_measure, "测量", measure, onMeasure)
             ToolCell(R.drawable.ic_layout, "布局", panel == 2, onLayout)
+            if (onDiag != null) {
+                ToolCell(R.drawable.ic_diag, "诊断", panel == 3, onDiag)
+            }
         }
     }
 }
@@ -2086,6 +2097,114 @@ private fun BoxScope.LayoutPanel(
                 modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)
             )
         }
+    }
+}
+
+/**
+ * v1.2.23 临时诊断面板：把真机解析出来的实体总数 / 类型计数 / 布局归属 / 图层可见性 /
+ * 告警原样摊开，用于和沙箱基准（4787：Line 2296 / Polyline 901 / Arc 538 / Text 385 /
+ * Insert 354 / Circle 270 / Point 36 / Viewport 7）对照，区分"真机解析少"还是"没画出来"。
+ */
+@Composable
+private fun BoxScope.DiagnosticsPanel(
+    doc: CadDocument,
+    warnings: List<String>,
+    activeLayout: String?
+) {
+    val typeCount = LinkedHashMap<String, Int>()
+    val layerCount = HashMap<String, Int>()
+    var allowed = 0
+    doc.entities.forEachIndexed { i, e ->
+        val t = e::class.simpleName?.removeSuffix("Entity") ?: e.javaClass.simpleName
+        typeCount[t] = (typeCount[t] ?: 0) + 1
+        layerCount[e.layer] = (layerCount[e.layer] ?: 0) + 1
+        if (doc.isAllowed(i)) allowed++
+    }
+    Column(
+        Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 104.dp, start = 16.dp, end = 16.dp)
+            .width(300.dp)
+            .heightIn(max = 420.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xF20F1618))
+            .border(androidx.compose.foundation.BorderStroke(1.dp, Color(0x1AFFFFFF)), RoundedCornerShape(16.dp))
+            .padding(vertical = 10.dp)
+    ) {
+        Text(
+            "诊断 · 原生",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Palette.text,
+            modifier = Modifier.padding(start = 12.dp, bottom = 6.dp)
+        )
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            DiagLine("实体总数", "${doc.entities.size}")
+            DiagLine("当前布局允许", "$allowed / ${doc.entities.size}")
+            DiagLine("块定义", "${doc.blocks.size}")
+            DiagLine("图层数", "${doc.layers.size}")
+            DiagLine("文字样式", "${doc.textStyles.size}")
+            DiagLine("当前布局", activeLayout ?: "模型空间")
+
+            DiagSection("按类型")
+            typeCount.forEach { (k, v) -> DiagLine(k, "$v") }
+
+            DiagSection("布局")
+            doc.layouts.forEach { DiagLine(it.name, "${it.entityCount}") }
+
+            DiagSection("图层")
+            doc.layers.values.sortedByDescending { layerCount[it.name] ?: 0 }.forEach { layer ->
+                val visible = if (layer.visible) "开" else "关"
+                DiagLine(
+                    layer.name,
+                    "$visible · ACI ${layer.colorAci} · ${layerCount[layer.name] ?: 0}",
+                    dim = !layer.visible
+                )
+            }
+
+            if (warnings.isNotEmpty()) {
+                DiagSection("告警")
+                warnings.forEach { w ->
+                    Text(
+                        w,
+                        fontSize = 10.sp,
+                        color = Color(0xFFFFB74D),
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagSection(title: String) {
+    Text(
+        title,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.Medium,
+        color = Palette.sub,
+        modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 3.dp)
+    )
+}
+
+@Composable
+private fun DiagLine(label: String, value: String, dim: Boolean = false) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            fontSize = 11.5.sp,
+            color = if (dim) Color(0xFF5D6A72) else Palette.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(value, fontSize = 11.5.sp, color = Palette.sub)
     }
 }
 
