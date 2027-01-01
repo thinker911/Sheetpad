@@ -131,7 +131,11 @@ class CadActivity : ComponentActivity() {
         val useWebDwg = isDwg &&
             (ViewerPrefs.dwgEngine(this) == ViewerPrefs.ENGINE_WEB || manualAcex)
         if (useWebDwg) {
-            startActivity(WebDwgShellActivity.intent(this, File(path), name))
+            startActivity(
+                WebDwgShellActivity.intent(
+                    this, File(path), name, allowAutoCompat = true
+                )
+            )
             finish()
             return
         }
@@ -206,6 +210,14 @@ class WebDwgShellActivity : ComponentActivity() {
         private const val EXTRA_FORCE_COMPAT_DWG = "forceCompatDwg"
         private const val EXTRA_DISABLE_ACEX = "disableAcex"
         private const val EXTRA_INITIAL_PANEL = "initialPanel"
+        private const val EXTRA_ALLOW_AUTO_COMPAT = "allowAutoCompat"
+
+        /**
+         * v1.2.26 表格试验：超过该体积的 DWG 从首页进入 Web 时，自动走内置
+         * DWG→DXF(C 层) 兼容解析，并跳过可能把表格固化成空壳的极速包/旧 DXF 缓存。
+         * 仅试验阈值，真机验证后再决定是否按表格实体精确判定。
+         */
+        private const val AUTO_COMPAT_DWG_BYTES = 20L * 1024 * 1024
 
         /** 缓存方式位掩码，与首页 CacheBadgeIcons / HomeViewModel 保持一致。 */
         const val KIND_ACEX = 1
@@ -218,7 +230,8 @@ class WebDwgShellActivity : ComponentActivity() {
             name: String,
             forceCompatDwg: Boolean = false,
             disableAcex: Boolean = false,
-            initialPanel: String? = null
+            initialPanel: String? = null,
+            allowAutoCompat: Boolean = false
         ): Intent =
             Intent(context, WebDwgShellActivity::class.java)
                 .putExtra(EXTRA_PATH, file.absolutePath)
@@ -226,6 +239,7 @@ class WebDwgShellActivity : ComponentActivity() {
                 .putExtra(EXTRA_FORCE_COMPAT_DWG, forceCompatDwg)
                 .putExtra(EXTRA_DISABLE_ACEX, disableAcex)
                 .putExtra(EXTRA_INITIAL_PANEL, initialPanel)
+                .putExtra(EXTRA_ALLOW_AUTO_COMPAT, allowAutoCompat)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -246,6 +260,9 @@ class WebDwgShellActivity : ComponentActivity() {
     // v1.2.0：ACEX 极速包加载失败时删包回退普通 Web 链路，只重试一次，避免再次白屏。
     private var acexFallbackUsed = false
     private var disableAcex = false
+    // v1.2.26：首页打开超大 DWG 时自动进入 DXF 兼容解析的一次性标记；
+    // 用于额外跳过 JS 模型导出的旧 DXF 缓存（表格可能同样是空壳）。
+    private var autoLargeCompat = false
     private var loadStartedAt = 0L
     private var lastWebPhase = ""
     private var dxfCacheStore: WebDxfCacheStore? = null
@@ -310,6 +327,25 @@ class WebDwgShellActivity : ComponentActivity() {
 
         sourceFile = File(path)
         displayName = name
+        run {
+            // 仅首页/主动切 Web 入口放行自动兼容；wasm/缓存/极速包回退与手动切换都显式带
+            // forceCompatDwg/disableAcex，且 allowAutoCompat 默认 false，不会被这里改写。
+            val allowAutoCompat = intent.getBooleanExtra(EXTRA_ALLOW_AUTO_COMPAT, false)
+            val isDwg = name.lowercase().endsWith(".dwg") ||
+                path.lowercase().endsWith(".dwg")
+            val largeEnough = (sourceFile?.length() ?: 0L) >= AUTO_COMPAT_DWG_BYTES
+            if (allowAutoCompat && isDwg && largeEnough &&
+                !forceCompatDwg && !disableAcex
+            ) {
+                forceCompatDwg = true
+                disableAcex = true
+                autoLargeCompat = true
+                appendLog(
+                    "large dwg(${sourceFile?.length()?.div(1024 * 1024)}MB): " +
+                        "auto DXF compat parse, skip acex snapshot and converted-dxf cache"
+                )
+            }
+        }
         val holder = FrameLayout(this)
         val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -429,7 +465,9 @@ class WebDwgShellActivity : ComponentActivity() {
 
         val source = sourceFile ?: return
         Thread({
-            val result = runCatching { prepareWebDwgOpen(this, source) }
+            val result = runCatching {
+                prepareWebDwgOpen(this, source, ignoreConvertedDxf = autoLargeCompat)
+            }
             mainHandler.post {
                 result.onSuccess { prepared ->
                     preparedFile = prepared.file
@@ -582,7 +620,12 @@ class WebDwgShellActivity : ComponentActivity() {
                 }
             },
             onCreated = { created -> webView = created },
-            onFirstFrame = { if (!acexMode) scheduleSnapshotCapture() },
+            onFirstFrame = {
+                if (!acexMode) {
+                    scheduleSnapshotCapture()
+                    probeWebTableBridge()
+                }
+            },
             acexDir = acexPackage
         )
         holder.addView(
@@ -836,6 +879,54 @@ class WebDwgShellActivity : ComponentActivity() {
     private fun evalString(script: String, onValue: (String?) -> Unit = {}) {
         val web = webView ?: return
         web.evaluateJavascript(script) { raw -> onValue(decodeJsString(raw)) }
+    }
+
+    // 表格补画探路：只读枚举网页内核暴露的全局对象 / Sheetpad 桥方法 / 当前打开状态，
+    // 结果进“运行诊断”日志，用于确定 ACAD_TABLE->*T 块数据的注入入口。不修改画面。
+    private var tableProbeDone = false
+    private fun probeWebTableBridge() {
+        if (tableProbeDone) return
+        tableProbeDone = true
+        val web = webView ?: return
+        web.postDelayed({
+            val js = """
+            (function(){
+              try{
+                var r={};
+                r.globals=Object.getOwnPropertyNames(window).filter(function(k){
+                  return /doc|cad|sheet|viewer|mlight|scene|three|database/i.test(k);
+                }).slice(0,60);
+                var sp=window.Sheetpad;
+                r.spKeys=sp?Object.keys(sp):null;
+                try{
+                  var st=sp&&sp.getOpenState?sp.getOpenState():null;
+                  if(st){
+                    var o=(typeof st==='string')?JSON.parse(st):st;
+                    r.stateKeys=Object.keys(o);
+                    r.state={};
+                    ['ready','entities','activeEntities','modelEntities','paperEntities','layout','activeLayout','layoutName','acexState','name','source'].forEach(function(k){
+                      if(o[k]!==undefined) r.state[k]=o[k];
+                    });
+                  }
+                }catch(e){ r.stateErr=''+e; }
+                ['docManager','dm','viewer','cadViewer','app','__docManager','cadApp'].forEach(function(g){
+                  try{
+                    var v=window[g];
+                    if(v){
+                      r[g]=Object.keys(v).filter(function(k){
+                        return /data|doc|scene|layout|table|block|database|session|viewer|render|entity/i.test(k);
+                      }).slice(0,40);
+                    }
+                  }catch(e){}
+                });
+                return JSON.stringify(r);
+              }catch(e){ return 'PROBE_ERR '+e; }
+            })();
+            """.trimIndent()
+            evalString(js) { raw ->
+                if (!raw.isNullOrBlank()) appendLog("表格探针: ${raw.take(3000)}")
+            }
+        }, 3500)
     }
 
     private fun refreshLayers() {
@@ -1580,7 +1671,11 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit, onShare: (
         onSwitchEngine = if (name.substringAfterLast('.', "").equals("dwg", ignoreCase = true)) {
             {
                 ViewerPrefs.setDwgEngine(context, ViewerPrefs.ENGINE_WEB)
-                context.startActivity(WebDwgShellActivity.intent(context, File(path), name))
+                context.startActivity(
+                    WebDwgShellActivity.intent(
+                        context, File(path), name, allowAutoCompat = true
+                    )
+                )
                 (context as? android.app.Activity)?.finish()
             }
         } else {
@@ -2828,12 +2923,23 @@ private fun copySourceToWebCache(context: Context, source: File, key: String): F
     return target
 }
 
-private fun prepareWebDwgOpen(context: Context, source: File): PreparedWebFile {
+private fun prepareWebDwgOpen(
+    context: Context,
+    source: File,
+    ignoreConvertedDxf: Boolean = false
+): PreparedWebFile {
     if (!source.isFile || source.length() <= 0L) {
         throw java.io.FileNotFoundException(source.absolutePath)
     }
     val key = webSourceKey(source)
-    val converted = findConvertedDxf(context, source, key)
+    // v1.2.26：大图自动兼容时忽略此前由网页 JS 模型 dxfOut 落盘的缓存——
+    // 那份模型可能同样把 ACAD_TABLE 写成空壳；本次强制用原始 DWG 走 C 层 dwg_write_dxf。
+    val converted = if (ignoreConvertedDxf) {
+        Log.i("SheetpadCache", "ignore converted dxf cache for compat reparse: $key")
+        null
+    } else {
+        findConvertedDxf(context, source, key)
+    }
     return if (converted != null) {
         val baseName = source.nameWithoutExtension.ifBlank { "drawing" }
         PreparedWebFile(converted, "$baseName.cached.dxf", key, false)
