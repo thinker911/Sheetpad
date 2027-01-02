@@ -216,6 +216,7 @@ class WebDwgShellActivity : ComponentActivity() {
         private const val EXTRA_INITIAL_PANEL = "initialPanel"
         private const val EXTRA_ALLOW_AUTO_COMPAT = "allowAutoCompat"
         private const val EXTRA_TABLE_CHANNEL = "tableChannel"
+        private const val EXTRA_REGEN_ACEX = "regenAcex"
 
         /**
          * v1.2.26 表格试验：超过该体积的 DWG 从首页进入 Web 时，自动走内置
@@ -238,7 +239,8 @@ class WebDwgShellActivity : ComponentActivity() {
             forceAcex: Boolean = false,
             initialPanel: String? = null,
             allowAutoCompat: Boolean = false,
-            tableChannel: Boolean = false
+            tableChannel: Boolean = false,
+            regenAcex: Boolean = false
         ): Intent =
             Intent(context, WebDwgShellActivity::class.java)
                 .putExtra(EXTRA_PATH, file.absolutePath)
@@ -249,6 +251,7 @@ class WebDwgShellActivity : ComponentActivity() {
                 .putExtra(EXTRA_INITIAL_PANEL, initialPanel)
                 .putExtra(EXTRA_ALLOW_AUTO_COMPAT, allowAutoCompat)
                 .putExtra(EXTRA_TABLE_CHANNEL, tableChannel)
+                .putExtra(EXTRA_REGEN_ACEX, regenAcex)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -274,6 +277,8 @@ class WebDwgShellActivity : ComponentActivity() {
     // v1.2.33：缓存菜单显式选“极速缓存”时的一次性覆盖，优先级高于“完整显示优先”设置；
     // 与 disableAcex 互斥，坏包自动回退（disableAcex）始终最高优先。
     private var forceAcex = false
+    // v1.2.35：缓存菜单“重新生成极速缓存”在完整 Web 首帧后强制执行一次打包（一次性）。
+    private var regenAcexRequested = false
     // v1.2.26：首页打开超大 DWG 时自动进入 DXF 兼容解析的一次性标记；
     // 用于额外跳过 JS 模型导出的旧 DXF 缓存（表格可能同样是空壳）。
     private var autoLargeCompat = false
@@ -343,6 +348,7 @@ class WebDwgShellActivity : ComponentActivity() {
         forceCompatDwg = intent.getBooleanExtra(EXTRA_FORCE_COMPAT_DWG, false)
         disableAcex = intent.getBooleanExtra(EXTRA_DISABLE_ACEX, false)
         forceAcex = intent.getBooleanExtra(EXTRA_FORCE_ACEX, false)
+        regenAcexRequested = intent.getBooleanExtra(EXTRA_REGEN_ACEX, false)
         // 缓存菜单/面板触发的内部重启显式透传物化通道；回退普通 DWG 的重启不带该 extra。
         autoLargeCompat = intent.getBooleanExtra(EXTRA_TABLE_CHANNEL, false)
         initialPanel = intent.getStringExtra(EXTRA_INITIAL_PANEL)
@@ -429,6 +435,7 @@ class WebDwgShellActivity : ComponentActivity() {
                         currentCacheKind = currentCacheKind,
                         onSelectCache = ::selectCacheKind,
                         onCacheSingle = ::onCacheIconSingle,
+                        onRegenerateAcex = ::regenerateAcex,
                         onShare = { shareSourceFile() },
                         onClearMeasure = {
                             measure = false
@@ -790,7 +797,13 @@ class WebDwgShellActivity : ComponentActivity() {
                 if (obj.optBoolean("ok", false)) "ok" else obj.optString("reason", "unknown")
             }.getOrDefault("bad-json:${text.take(80)}")
             appendLog("acex export result: $code")
-            if (code != "ok") scheduleAcexRetry(key, reason, attempt, code)
+            if (code != "ok") {
+                // v1.2.35：失败时保留前端原始 JSON 与原生写盘原因，unknown 不再无线索。
+                if (!text.isNullOrBlank() && text != "null") {
+                    appendLog("acex export raw: ${text.take(1400)}")
+                }
+                scheduleAcexRetry(key, reason, attempt, code)
+            }
         }
     }
 
@@ -863,11 +876,15 @@ class WebDwgShellActivity : ComponentActivity() {
     private fun selectCacheKind(kind: Int) {
         if (kind == currentCacheKind) return
         // v1.2.34：Web/闪电选择按稳定源键记住（原生内核是另一套引擎，不写该偏好）。
+        // v1.2.35：全局已是“完整显示优先”时，手动切闪电只作为本次临时覆盖（forceAcex），
+        // 不清除该图长期 Web 记忆；默认“闪电优先”下，从按图 Web 手动切回闪电才取消特殊记忆。
         val stableKey = sourceCacheKey ?: cacheKey
         if (!stableKey.isNullOrBlank()) {
             when (kind) {
                 KIND_WEB -> ViewerPrefs.setRememberedFullWeb(applicationContext, stableKey, true)
-                KIND_ACEX -> ViewerPrefs.setRememberedFullWeb(applicationContext, stableKey, false)
+                KIND_ACEX -> if (!ViewerPrefs.openFullWebFirst(applicationContext)) {
+                    ViewerPrefs.setRememberedFullWeb(applicationContext, stableKey, false)
+                }
             }
         }
         when (kind) {
@@ -885,7 +902,8 @@ class WebDwgShellActivity : ComponentActivity() {
     private fun relaunchWeb(
         disableAcex: Boolean,
         initialPanel: String? = null,
-        forceAcex: Boolean = false
+        forceAcex: Boolean = false,
+        regenAcex: Boolean = false
     ) {
         val source = sourceFile ?: return
         readyCheck?.let(mainHandler::removeCallbacks)
@@ -902,11 +920,36 @@ class WebDwgShellActivity : ComponentActivity() {
                     disableAcex = disableAcex,
                     forceAcex = forceAcex,
                     initialPanel = initialPanel,
-                    tableChannel = keepTableChannel
+                    tableChannel = keepTableChannel,
+                    regenAcex = regenAcex
                 )
             )
         }
         finish()
+    }
+
+    /**
+     * v1.2.35：手动重建极速包。快照壳内没有可打包的完整文档，先删旧包并以完整 Web 重开，
+     * 首帧稳定后由 [regenAcexRequested] 强制导出；完整 Web 会话内直接删包并重新导出。
+     */
+    private fun regenerateAcex() {
+        val key = cacheKey
+        if (key.isNullOrBlank()) {
+            appendLog("acex regenerate skipped: no cache key")
+            return
+        }
+        if (acexMode) {
+            WebAcexStore.delete(applicationContext, key)
+            appendLog("acex regenerate: stale package removed, reopen full web first")
+            relaunchWeb(disableAcex = true, regenAcex = true)
+            return
+        }
+        WebAcexStore.delete(applicationContext, key)
+        appendLog("acex regenerate: old package removed, export requested")
+        markAcexExportBusy(true)
+        mainHandler.postDelayed({
+            requestAcexExport(key, "manual-regenerate", 1)
+        }, 800L)
     }
 
     private fun switchToNative() {
@@ -1260,12 +1303,33 @@ class WebDwgShellActivity : ComponentActivity() {
                     "slow-${elapsedText}s"
                 else -> null
             }
-            val adoptWanted = ACEX_ENABLED && adoptReason != null
+            // v1.2.35：完整显示优先（全局或按图记忆），且本次不是显式要闪电/手动重建时，
+            // 首帧后不再自动固化极速包（包括全局“手动极速包”模式），避免后台反复导出失败抢资源。
+            val prefStableKey = sourceCacheKey ?: key
+            val globalFullWeb = ViewerPrefs.openFullWebFirst(applicationContext)
+            val rememberedFullWeb = prefStableKey.isNotBlank() &&
+                ViewerPrefs.isRememberedFullWeb(applicationContext, prefStableKey)
+            val forceRegen = regenAcexRequested
+            regenAcexRequested = false
+            val suppressAutoAcex = !forceAcex && !forceRegen &&
+                (globalFullWeb || rememberedFullWeb)
+
+            val adoptWanted = ACEX_ENABLED && adoptReason != null &&
+                !suppressAutoAcex && !forceRegen
             // v1.2.29：手动指定极速缓存是用户显式选择，不被自动失败退避挡住；
             // 自动（大图/二次打开/慢首帧）策略仍按 WebAcexExportPolicy 冷却。
             val policyBlocked = adoptWanted && !manualAcexAll &&
                 !WebAcexExportPolicy.shouldAutoExport(applicationContext, key)
             val acexAllowed = adoptWanted && !policyBlocked
+
+            if (forceRegen && ACEX_ENABLED) {
+                markAcexExportBusy(true)
+                mainHandler.postDelayed({
+                    requestAcexExport(key, "manual-regenerate", 1)
+                }, ACEX_EXPORT_DELAY_MS)
+            } else if (suppressAutoAcex && adoptReason != null) {
+                appendLog("acex auto-export skipped: full-web preference ($adoptReason)")
+            }
 
             if (policyBlocked) {
                 val mins = WebAcexExportPolicy.backoffRemainingMs(applicationContext, key) / 60000L
@@ -1385,7 +1449,8 @@ private fun WebDwgShellOverlay(
     cacheKinds: Int = 0,
     currentCacheKind: Int = 0,
     onSelectCache: (Int) -> Unit = {},
-    onCacheSingle: (Int) -> Unit = {}
+    onCacheSingle: (Int) -> Unit = {},
+    onRegenerateAcex: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -1510,7 +1575,8 @@ private fun WebDwgShellOverlay(
                     kinds = cacheKinds,
                     current = currentCacheKind,
                     onSelect = onSelectCache,
-                    onSingle = onCacheSingle
+                    onSingle = onCacheSingle,
+                    onRegenerateAcex = onRegenerateAcex
                 )
                 }
 
@@ -2064,9 +2130,10 @@ internal fun CacheKindEntry(
     kinds: Int,
     current: Int,
     onSelect: (Int) -> Unit,
-    onSingle: (Int) -> Unit
+    onSingle: (Int) -> Unit,
+    onRegenerateAcex: (() -> Unit)? = null
 ) {
-    if (kinds == 0) return
+    if (kinds == 0 && onRegenerateAcex == null) return
     var expanded by remember { mutableStateOf(false) }
     val known = current == WebDwgShellActivity.KIND_ACEX ||
         current == WebDwgShellActivity.KIND_WEB ||
@@ -2096,7 +2163,7 @@ internal fun CacheKindEntry(
                     RoundedCornerShape(21.dp)
                 )
                 .clickable {
-                    if (Integer.bitCount(kinds) >= 2) {
+                    if (Integer.bitCount(kinds) >= 2 || onRegenerateAcex != null) {
                         expanded = true
                     } else {
                         // 单项时回调实际存在的那一种缓存，而不是可能未落盘的当前内核。
@@ -2131,6 +2198,19 @@ internal fun CacheKindEntry(
                     WebDwgShellActivity.KIND_NATIVE, "原生缓存",
                     R.drawable.ic_sp_chip, Color(0xFF5FD39A), current
                 ) { expanded = false; onSelect(it) }
+            }
+            // v1.2.35：手动删旧包并重建闪电，失败原因写入诊断日志。
+            if (onRegenerateAcex != null) {
+                SpMenuRow(
+                    label = "重新生成极速缓存",
+                    iconRes = R.drawable.ic_refresh,
+                    iconTint = Color(0xFF8FB6C4),
+                    active = false,
+                    onClick = {
+                        expanded = false
+                        onRegenerateAcex()
+                    }
+                )
             }
         }
     }
@@ -3587,6 +3667,12 @@ internal class WebAcexWriter(context: Context, key: String) {
     private var currentStream: FileOutputStream? = null
     private var bytesWritten = 0L
     private var fileCount = 0
+    // v1.2.35：finish 被拒时把可定位原因（缺入口文件/路径被过滤/IO）留给桥层写日志。
+    @Volatile
+    var lastError: String? = null
+        private set
+    private var rejectedFiles = 0
+    private var firstRejectedPath: String? = null
 
     fun begin(expectedFiles: Int) = synchronized(lock) {
         require(ACEX_KEY_REGEX.matches(keySafe)) { "invalid acex key" }
@@ -3602,11 +3688,21 @@ internal class WebAcexWriter(context: Context, key: String) {
         partDir = part
         bytesWritten = 0L
         fileCount = 0
+        rejectedFiles = 0
+        firstRejectedPath = null
+        lastError = null
     }
 
     fun fileBegin(relativePath: String?, byteLength: Long) = synchronized(lock) {
         val part = partDir ?: return@synchronized
-        val safe = sanitize(relativePath) ?: return@synchronized
+        val safe = sanitize(relativePath)
+        if (safe == null) {
+            rejectedFiles++
+            if (firstRejectedPath == null) {
+                firstRejectedPath = relativePath?.take(120) ?: "<null>"
+            }
+            return@synchronized
+        }
         val target = File(part, safe)
         target.parentFile?.mkdirs()
         currentStream?.close()
@@ -3631,18 +3727,34 @@ internal class WebAcexWriter(context: Context, key: String) {
     }
 
     fun finish(key: String?, files: Int): Boolean = synchronized(lock) {
-        if (key != keySafe) return@synchronized false
-        val part = partDir ?: return@synchronized false
-        currentStream?.close()
+        currentStream?.runCatching { flush() }
+        currentStream?.runCatching { close() }
         currentStream = null
         currentPath = null
-        val html = File(part, ACEX_VIEWER_FILE)
-        val manifest = File(part, ACEX_MANIFEST_FILE)
-        if (!html.isFile || html.length() <= 0L || !manifest.isFile) {
-            part.deleteRecursively()
+        val part = partDir
+        var reason: String? = when {
+            key != keySafe -> "key-mismatch(expected=$keySafe, got=$key)"
+            part == null -> "part-dir-null"
+            else -> null
+        }
+        if (reason == null && part != null) {
+            val html = File(part, ACEX_VIEWER_FILE)
+            val manifest = File(part, ACEX_MANIFEST_FILE)
+            if (!html.isFile || html.length() <= 0L || !manifest.isFile) {
+                reason = "missing-output " +
+                    "html(exists=${html.exists()},bytes=${html.length()}) " +
+                    "manifest(exists=${manifest.exists()},bytes=${manifest.length()}) " +
+                    "files=$fileCount reported=$files bytes=$bytesWritten " +
+                    "rejected=$rejectedFiles firstRejected=$firstRejectedPath"
+            }
+        }
+        if (reason != null) {
+            lastError = reason
+            runCatching { part?.deleteRecursively() }
             partDir = null
             return@synchronized false
         }
+        check(part != null)
         WebAcexStore.trimToBudget(appContext, 1_400L * 1024L * 1024L)
         runCatching {
             val meta = JSONObject().apply {
@@ -3655,14 +3767,24 @@ internal class WebAcexWriter(context: Context, key: String) {
             File(part, "sheetpad-acex.json").writeText(meta.toString(), Charsets.UTF_8)
         }
         val target = File(root, keySafe)
-        target.deleteRecursively()
-        val renamed = part.renameTo(target)
-        if (!renamed) {
-            part.copyRecursively(target, overwrite = true)
-            part.deleteRecursively()
+        val moved = runCatching {
+            target.deleteRecursively()
+            if (part.renameTo(target)) {
+                true
+            } else {
+                part.copyRecursively(target, overwrite = true)
+                part.deleteRecursively()
+                true
+            }
+        }.getOrElse { e ->
+            lastError = "move-failed: ${e.javaClass.simpleName}: ${e.message}"
+            runCatching { part.deleteRecursively() }
+            partDir = null
+            return@synchronized false
         }
         partDir = null
-        true
+        lastError = null
+        moved
     }
 
     fun abort(reason: String?) = synchronized(lock) {
@@ -3978,16 +4100,22 @@ private fun createDwgCanvasWebView(
             if (acexMode) return false
             val writer = acexWriter
             if (writer == null) {
+                val detail = "finish-without-writer (begin blocked, acexMode=$acexMode, keyMatch=${key == cacheKey})"
                 WebAcexExportPolicy.recordFailure(context, cacheKey)
                 webView.post {
-                    onLog("acex-policy: finish without writer, failure recorded")
+                    onLog("acex-policy: $detail")
                     onAcexFinished(false)
                 }
                 return false
             }
             acexWriter = null
-            val ok = writer.finish(key, files)
-            if (ok) {
+            // v1.2.35：finish 失败的具体原因（缺入口文件/路径过滤/移动异常）直接进诊断日志。
+            val error = try {
+                if (writer.finish(key, files)) null else (writer.lastError ?: "finish-returned-false")
+            } catch (e: Exception) {
+                "finish-exception: ${e.javaClass.simpleName}: ${e.message}"
+            }
+            if (error == null) {
                 WebAcexExportPolicy.recordSuccess(context, cacheKey)
                 webView.post {
                     onLog("acex-policy: package saved, backoff cleared")
@@ -3996,11 +4124,11 @@ private fun createDwgCanvasWebView(
             } else {
                 WebAcexExportPolicy.recordFailure(context, cacheKey)
                 webView.post {
-                    onLog("acex-policy: finish rejected, failure recorded")
+                    onLog("acex-policy: finish rejected: $error")
                     onAcexFinished(false)
                 }
             }
-            return ok
+            return error == null
         }
 
         @JavascriptInterface
