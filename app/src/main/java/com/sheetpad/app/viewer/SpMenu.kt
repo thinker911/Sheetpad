@@ -1,5 +1,6 @@
 package com.sheetpad.app.viewer
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,10 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -135,11 +137,23 @@ fun SpMenuRow(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    // v1.3.0：选中行使用淡青胶囊底 + 细描边（方案 C），与布局面板选中态统一；
+    // 描边画在 clip 之后、padding 之前，圆角与行裁剪一致。
+    val selectedPill = active && enabled
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
             .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (selectedPill) {
+                    Modifier
+                        .background(Palette.accentSoft)
+                        .border(1.dp, Palette.accentLine, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                }
+            )
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -158,18 +172,31 @@ fun SpMenuRow(
             fontSize = 14.sp,
             color = when {
                 !enabled -> Palette.sub
-                active -> Palette.accent
+                active -> Palette.accentText
                 else -> Palette.text
             }
         )
         if (active) {
             Spacer(Modifier.weight(1f))
-            Text(
-                "✓",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Palette.accent
-            )
+            // 圆角线性勾（方案 C），替代旧的字符 ✓，避免不同字体下粗细/基线不一致。
+            val checkColor = if (enabled) Palette.accentText else Palette.sub
+            Canvas(Modifier.size(16.dp)) {
+                val stroke = 1.8.dp.toPx()
+                drawLine(
+                    color = checkColor,
+                    start = Offset(size.width * 0.18f, size.height * 0.54f),
+                    end = Offset(size.width * 0.40f, size.height * 0.74f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = checkColor,
+                    start = Offset(size.width * 0.40f, size.height * 0.74f),
+                    end = Offset(size.width * 0.82f, size.height * 0.26f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
+            }
         }
     }
 }
