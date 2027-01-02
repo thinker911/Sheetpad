@@ -20,6 +20,7 @@ object ViewerPrefs {
     private const val KEY_CACHE_MODE = "cad_cache_mode"
     private const val KEY_CACHE_MANUAL_KIND = "cad_cache_manual_kind"
     private const val KEY_OPEN_FULL_WEB_FIRST = "cad_open_full_web_first_v1"
+    private const val KEY_REMEMBER_FULL_WEB_KEYS = "cad_remember_full_web_keys_v1"
     private const val KEY_ACEX_SIZE_THRESHOLD_MB = "acex_size_threshold_mb"
     private const val KEY_ACEX_OPENS_PREFIX = "acex_opens_v1_"
     private const val KEY_CAD_ZOOM_SPEED = "cad_zoom_speed"
@@ -135,6 +136,34 @@ object ViewerPrefs {
 
     fun setOpenFullWebFirst(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_OPEN_FULL_WEB_FIRST, enabled).apply()
+    }
+
+    /**
+     * v1.2.34：按源文件（稳定内容键，非随缓存版本变化的派生键）记住“完整显示”。
+     * 用户在看图页缓存菜单对某张图显式选「Web 转换缓存」后写入；选回极速包则移除。
+     * 与全局 [openFullWebFirst] 为“或”关系，任一命中即默认不自动使用闪电快照。
+     */
+    fun isRememberedFullWeb(context: Context, sourceKey: String): Boolean {
+        if (sourceKey.isBlank()) return false
+        return prefs(context).getStringSet(KEY_REMEMBER_FULL_WEB_KEYS, emptySet())
+            ?.contains(sourceKey) == true
+    }
+
+    fun setRememberedFullWeb(context: Context, sourceKey: String, enabled: Boolean) {
+        if (sourceKey.isBlank()) return
+        val p = prefs(context)
+        val set = p.getStringSet(KEY_REMEMBER_FULL_WEB_KEYS, emptySet())
+            ?.toMutableSet() ?: mutableSetOf()
+        if (enabled) set.add(sourceKey) else set.remove(sourceKey)
+        // StringSet 引用可能被 SharedPreferences 复用，必须用新集合写入。
+        p.edit().putStringSet(KEY_REMEMBER_FULL_WEB_KEYS, set.toSet()).apply()
+    }
+
+    fun rememberedFullWebCount(context: Context): Int =
+        prefs(context).getStringSet(KEY_REMEMBER_FULL_WEB_KEYS, emptySet())?.size ?: 0
+
+    fun clearRememberedFullWeb(context: Context) {
+        prefs(context).edit().remove(KEY_REMEMBER_FULL_WEB_KEYS).apply()
     }
 
     fun acexSizeThresholdMb(context: Context): Int {

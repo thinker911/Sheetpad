@@ -1646,6 +1646,9 @@ private fun CacheModeCard() {
 private fun OpenPreferenceCard() {
     val context = LocalContext.current
     var fullWebFirst by remember { mutableStateOf(ViewerPrefs.openFullWebFirst(context)) }
+    var rememberedCount by remember {
+        mutableStateOf(ViewerPrefs.rememberedFullWebCount(context))
+    }
 
     Column(
         Modifier
@@ -1679,6 +1682,23 @@ private fun OpenPreferenceCard() {
         ) {
             ViewerPrefs.setOpenFullWebFirst(context, true)
             fullWebFirst = true
+        }
+
+        if (rememberedCount > 0) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "已对 $rememberedCount 张图纸单独记住完整显示 · 点此清除",
+                fontSize = 11.sp,
+                color = Palette.accent,
+                lineHeight = 15.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        ViewerPrefs.clearRememberedFullWeb(context)
+                        rememberedCount = 0
+                    }
+                    .padding(vertical = 4.dp)
+            )
         }
     }
 }

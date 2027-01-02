@@ -575,8 +575,18 @@ class WebDwgShellActivity : ComponentActivity() {
         val sourceSize = sourceFile?.length() ?: file.length()
         // v1.2.33：设置里“完整显示优先”时，默认不自动命中闪电快照，改走已缓存 DXF 的
         // 完整 Web 渲染；缓存菜单显式选极速包（forceAcex）或坏包回退（disableAcex）除外。
-        val fullWebPreferred = ViewerPrefs.openFullWebFirst(applicationContext)
+        // v1.2.34：再叠加“按图记住完整 Web”（绑定稳定源键，而非随缓存版本变化的派生键）。
+        val stableSourceKey = sourceCacheKey ?: cacheKey.orEmpty()
+        val globalFullWeb = ViewerPrefs.openFullWebFirst(applicationContext)
+        val rememberedFullWeb = stableSourceKey.isNotBlank() &&
+            ViewerPrefs.isRememberedFullWeb(applicationContext, stableSourceKey)
+        val fullWebPreferred = globalFullWeb || rememberedFullWeb
         val acexBlockedByPref = fullWebPreferred && !forceAcex
+        val acexBlockReason = when {
+            globalFullWeb -> "global"
+            rememberedFullWeb -> "per-file"
+            else -> ""
+        }
         val acexPackage = if (ACEX_ENABLED &&
             !disableAcex &&
             !acexBlockedByPref &&
@@ -588,7 +598,7 @@ class WebDwgShellActivity : ComponentActivity() {
             when {
                 disableAcex -> appendLog("acex skipped: fallback open without acex")
                 acexBlockedByPref ->
-                    appendLog("acex skipped by preference: full-web first (forceAcex=$forceAcex)")
+                    appendLog("acex skipped by preference: full-web($acexBlockReason, forceAcex=$forceAcex)")
             }
             null
         }
@@ -852,6 +862,14 @@ class WebDwgShellActivity : ComponentActivity() {
     /** 缓存选择菜单：在极速包 / 完整 Web / 原生之间重开。 */
     private fun selectCacheKind(kind: Int) {
         if (kind == currentCacheKind) return
+        // v1.2.34：Web/闪电选择按稳定源键记住（原生内核是另一套引擎，不写该偏好）。
+        val stableKey = sourceCacheKey ?: cacheKey
+        if (!stableKey.isNullOrBlank()) {
+            when (kind) {
+                KIND_WEB -> ViewerPrefs.setRememberedFullWeb(applicationContext, stableKey, true)
+                KIND_ACEX -> ViewerPrefs.setRememberedFullWeb(applicationContext, stableKey, false)
+            }
+        }
         when (kind) {
             KIND_ACEX -> relaunchWeb(disableAcex = false, forceAcex = true)
             KIND_WEB -> relaunchWeb(disableAcex = true)
@@ -1031,10 +1049,12 @@ class WebDwgShellActivity : ComponentActivity() {
     }
 
     private fun appendLog(message: String) {
-        val line = message.take(500)
+        val line = message.take(2000)
         logs.add(line)
-        if (logs.size > 30) logs.removeAt(0)
+        // v1.2.34：内存保留最近 500 行（诊断面板可滚动），同时完整落盘，避免关键取景日志被刷掉。
+        if (logs.size > 500) logs.removeAt(0)
         Log.i("SheetpadWeb", line)
+        runCatching { DiagnosticLogStore.append(applicationContext, line) }
     }
 
     private fun evalString(script: String, onValue: (String?) -> Unit = {}) {
@@ -1620,6 +1640,31 @@ private fun WebDwgShellOverlay(
                                             )
                                         }
                                         logCopied = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "分享文件",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Palette.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .border(
+                                        androidx.compose.foundation.BorderStroke(1.dp, Palette.accentLine),
+                                        RoundedCornerShape(11.dp)
+                                    )
+                                    .clickable {
+                                        val share = DiagnosticLogStore.shareIntent(context)
+                                        if (share != null) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent.createChooser(share, "分享诊断日志")
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             )
