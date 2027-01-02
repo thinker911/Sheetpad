@@ -3094,10 +3094,10 @@ private const val WEB_TABLE_DXF_SCHEMA = "table-materialize-v3"
 private const val WEB_TABLE_DXF_LEADER_VERSION = "leader-ltscale-v2"
 
 /**
- * v1.2.31：闪电快照取景诊断探针。隔一代 ACEX 命名空间，强制重新打包一次，
- * 让前端 buildAsync 后的 acex-frame 取景日志能在真机重新采集；取景修复后会再升此版本。
+ * v1.2.32：闪电快照取景对齐完整 Web——打包时复用当前相机（initialView=current + viewState），
+ * 不再用多视口 Paper 图上退化的重算包围盒。隔代 ACEX 命名空间，强制重建旧的偏小快照。
  */
-private const val WEB_TABLE_ACEX_VIEW_VERSION = "acex-frameprobe-v1"
+private const val WEB_TABLE_ACEX_VIEW_VERSION = "acex-currentview-v2"
 private const val WEB_TABLE_DXF_SCHEMA_V1 = "table-materialize-v1"
 private const val WEB_TABLE_DXF_SCHEMA_V2 = "table-materialize-v2"
 

@@ -40,7 +40,7 @@ class LibraryLogicTest {
     }
 
     @Test
-    fun 时间按日历日算() {
+    fun 时间显示为绝对日期() {
         val today = Calendar.getInstance().apply {
             set(2026, Calendar.DECEMBER, 21, 1, 0, 0)
         }.timeInMillis
@@ -48,7 +48,7 @@ class LibraryLogicTest {
             set(2026, Calendar.DECEMBER, 20, 23, 50, 0)
         }.timeInMillis
 
-        assertEquals("今天", formatTime(today, today))
-        assertEquals("昨天", formatTime(yesterdayLate, today))
+        assertEquals("2026-12-21", formatTime(today, today))
+        assertEquals("2026-12-20", formatTime(yesterdayLate, today))
     }
 }

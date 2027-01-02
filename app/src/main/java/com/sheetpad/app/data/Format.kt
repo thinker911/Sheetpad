@@ -1,6 +1,8 @@
 package com.sheetpad.app.data
 
-import java.util.Calendar
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToLong
 
 /** 4.2 MB / 860 KB —— 和文件管理器一样，1024 进制但用 KB/MB 的说法 */
@@ -14,28 +16,12 @@ fun formatSize(bytes: Long): String {
 }
 
 /**
- * 列表里的时间：今天 / 昨天 / N 天前 / 上周 / M月d日 / yyyy年M月
- * 只用日历日比较，不用 24 小时差 —— 凌晨 1 点看 23:50 的文件应该写"今天"。
+ * 列表里的时间：统一显示绝对日期 `yyyy-MM-dd`（如 2027-01-02）。
+ *
+ * 之前的“今天 / 昨天 / 上周”相对口径在跨年后无法直接定位文件日期，
+ * v1.2.32 起按用户要求固定为年月日。[now] 仅为兼容旧调用/测试签名保留，不再参与计算。
  */
-fun formatTime(millis: Long, now: Long = System.currentTimeMillis()): String {
-    val target = Calendar.getInstance().apply { timeInMillis = millis }
-    val today = Calendar.getInstance().apply { timeInMillis = now }
-    val sameYear = target.get(Calendar.YEAR) == today.get(Calendar.YEAR)
+private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-    fun dayStart(c: Calendar) = (c.clone() as Calendar).apply {
-        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-    }
-
-    val days = ((dayStart(today).timeInMillis - dayStart(target).timeInMillis) / 86_400_000L).toInt()
-
-    return when {
-        days <= 0 -> "今天"
-        days == 1 -> "昨天"
-        days == 2 -> "前天"
-        days < 7 -> "$days 天前"
-        days < 14 -> "上周"
-        sameYear -> "${target.get(Calendar.MONTH) + 1}月${target.get(Calendar.DAY_OF_MONTH)}日"
-        else -> "${target.get(Calendar.YEAR)}年${target.get(Calendar.MONTH) + 1}月"
-    }
-}
+fun formatTime(millis: Long, @Suppress("UNUSED_PARAMETER") now: Long = System.currentTimeMillis()): String =
+    dateFormat.format(Date(millis))
