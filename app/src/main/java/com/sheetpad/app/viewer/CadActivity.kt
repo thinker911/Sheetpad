@@ -212,6 +212,7 @@ class WebDwgShellActivity : ComponentActivity() {
         private const val EXTRA_NAME = "name"
         private const val EXTRA_FORCE_COMPAT_DWG = "forceCompatDwg"
         private const val EXTRA_DISABLE_ACEX = "disableAcex"
+        private const val EXTRA_FORCE_ACEX = "forceAcex"
         private const val EXTRA_INITIAL_PANEL = "initialPanel"
         private const val EXTRA_ALLOW_AUTO_COMPAT = "allowAutoCompat"
         private const val EXTRA_TABLE_CHANNEL = "tableChannel"
@@ -234,6 +235,7 @@ class WebDwgShellActivity : ComponentActivity() {
             name: String,
             forceCompatDwg: Boolean = false,
             disableAcex: Boolean = false,
+            forceAcex: Boolean = false,
             initialPanel: String? = null,
             allowAutoCompat: Boolean = false,
             tableChannel: Boolean = false
@@ -243,6 +245,7 @@ class WebDwgShellActivity : ComponentActivity() {
                 .putExtra(EXTRA_NAME, name)
                 .putExtra(EXTRA_FORCE_COMPAT_DWG, forceCompatDwg)
                 .putExtra(EXTRA_DISABLE_ACEX, disableAcex)
+                .putExtra(EXTRA_FORCE_ACEX, forceAcex)
                 .putExtra(EXTRA_INITIAL_PANEL, initialPanel)
                 .putExtra(EXTRA_ALLOW_AUTO_COMPAT, allowAutoCompat)
                 .putExtra(EXTRA_TABLE_CHANNEL, tableChannel)
@@ -268,6 +271,9 @@ class WebDwgShellActivity : ComponentActivity() {
     // v1.2.0：ACEX 极速包加载失败时删包回退普通 Web 链路，只重试一次，避免再次白屏。
     private var acexFallbackUsed = false
     private var disableAcex = false
+    // v1.2.33：缓存菜单显式选“极速缓存”时的一次性覆盖，优先级高于“完整显示优先”设置；
+    // 与 disableAcex 互斥，坏包自动回退（disableAcex）始终最高优先。
+    private var forceAcex = false
     // v1.2.26：首页打开超大 DWG 时自动进入 DXF 兼容解析的一次性标记；
     // 用于额外跳过 JS 模型导出的旧 DXF 缓存（表格可能同样是空壳）。
     private var autoLargeCompat = false
@@ -336,6 +342,7 @@ class WebDwgShellActivity : ComponentActivity() {
         val name = intent.getStringExtra(EXTRA_NAME) ?: "drawing.dwg"
         forceCompatDwg = intent.getBooleanExtra(EXTRA_FORCE_COMPAT_DWG, false)
         disableAcex = intent.getBooleanExtra(EXTRA_DISABLE_ACEX, false)
+        forceAcex = intent.getBooleanExtra(EXTRA_FORCE_ACEX, false)
         // 缓存菜单/面板触发的内部重启显式透传物化通道；回退普通 DWG 的重启不带该 extra。
         autoLargeCompat = intent.getBooleanExtra(EXTRA_TABLE_CHANNEL, false)
         initialPanel = intent.getStringExtra(EXTRA_INITIAL_PANEL)
@@ -566,14 +573,23 @@ class WebDwgShellActivity : ComponentActivity() {
         // 生成资格（大小/全量实验/二次打开/高耗时）在首帧后的调度处单独判断。
         // disableAcex 是坏包自动回退时带的一次性标志，避免删包重启后再次命中。
         val sourceSize = sourceFile?.length() ?: file.length()
+        // v1.2.33：设置里“完整显示优先”时，默认不自动命中闪电快照，改走已缓存 DXF 的
+        // 完整 Web 渲染；缓存菜单显式选极速包（forceAcex）或坏包回退（disableAcex）除外。
+        val fullWebPreferred = ViewerPrefs.openFullWebFirst(applicationContext)
+        val acexBlockedByPref = fullWebPreferred && !forceAcex
         val acexPackage = if (ACEX_ENABLED &&
             !disableAcex &&
+            !acexBlockedByPref &&
             WebAcexStore.has(applicationContext, cacheKey)
         ) {
             appendLog("acex cache hit (source=${sourceSize / 1024 / 1024}MB)")
             WebAcexStore.dir(applicationContext, cacheKey)
         } else {
-            if (disableAcex) appendLog("acex skipped: fallback open without acex")
+            when {
+                disableAcex -> appendLog("acex skipped: fallback open without acex")
+                acexBlockedByPref ->
+                    appendLog("acex skipped by preference: full-web first (forceAcex=$forceAcex)")
+            }
             null
         }
         acexMode = acexPackage != null
@@ -837,7 +853,7 @@ class WebDwgShellActivity : ComponentActivity() {
     private fun selectCacheKind(kind: Int) {
         if (kind == currentCacheKind) return
         when (kind) {
-            KIND_ACEX -> relaunchWeb(disableAcex = false)
+            KIND_ACEX -> relaunchWeb(disableAcex = false, forceAcex = true)
             KIND_WEB -> relaunchWeb(disableAcex = true)
             KIND_NATIVE -> switchToNative()
         }
@@ -848,7 +864,11 @@ class WebDwgShellActivity : ComponentActivity() {
         relaunchWeb(disableAcex = true, initialPanel = panelName)
     }
 
-    private fun relaunchWeb(disableAcex: Boolean, initialPanel: String? = null) {
+    private fun relaunchWeb(
+        disableAcex: Boolean,
+        initialPanel: String? = null,
+        forceAcex: Boolean = false
+    ) {
         val source = sourceFile ?: return
         readyCheck?.let(mainHandler::removeCallbacks)
         // 物化通道内切换“极速缓存 / 完整 Web / 面板”时保留通道与 DXF 兼容标志；
@@ -862,6 +882,7 @@ class WebDwgShellActivity : ComponentActivity() {
                     displayName,
                     forceCompatDwg = keepTableChannel,
                     disableAcex = disableAcex,
+                    forceAcex = forceAcex,
                     initialPanel = initialPanel,
                     tableChannel = keepTableChannel
                 )
@@ -1734,7 +1755,8 @@ private fun CadScreen(path: String, name: String, onBack: () -> Unit, onShare: (
                         context = context,
                         file = File(path),
                         name = name,
-                        disableAcex = kind == WebDwgShellActivity.KIND_WEB
+                        disableAcex = kind == WebDwgShellActivity.KIND_WEB,
+                        forceAcex = kind == WebDwgShellActivity.KIND_ACEX
                     )
                 )
                 (context as? android.app.Activity)?.finish()

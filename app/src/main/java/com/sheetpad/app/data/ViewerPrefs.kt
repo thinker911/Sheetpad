@@ -19,6 +19,7 @@ object ViewerPrefs {
     private const val KEY_ACEX_FULL_MIGRATED = "acex_full_migrated_v1213"
     private const val KEY_CACHE_MODE = "cad_cache_mode"
     private const val KEY_CACHE_MANUAL_KIND = "cad_cache_manual_kind"
+    private const val KEY_OPEN_FULL_WEB_FIRST = "cad_open_full_web_first_v1"
     private const val KEY_ACEX_SIZE_THRESHOLD_MB = "acex_size_threshold_mb"
     private const val KEY_ACEX_OPENS_PREFIX = "acex_opens_v1_"
     private const val KEY_CAD_ZOOM_SPEED = "cad_zoom_speed"
@@ -119,6 +120,21 @@ object ViewerPrefs {
             else -> CACHE_KIND_ACEX
         }
         prefs(context).edit().putString(KEY_CACHE_MANUAL_KIND, value).apply()
+    }
+
+    /**
+     * v1.2.33：打开图纸时是否“完整显示优先”。
+     *
+     * 默认 false=闪电缓存优先（命中 ACEX 直接秒开）。置 true 后，从列表/外部进入时
+     * 不自动命中闪电快照，改走已缓存 DXF 的完整 Web 实时渲染，取景与完整内核一致；
+     * 已生成的极速包不删除，看图页缓存菜单显式选“极速缓存”仍可本次临时进入。
+     * 与 [cacheMode]（只管后台固化/生成策略）相互独立。
+     */
+    fun openFullWebFirst(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_OPEN_FULL_WEB_FIRST, false)
+
+    fun setOpenFullWebFirst(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_OPEN_FULL_WEB_FIRST, enabled).apply()
     }
 
     fun acexSizeThresholdMb(context: Context): Int {

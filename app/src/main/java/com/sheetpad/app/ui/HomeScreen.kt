@@ -1128,6 +1128,8 @@ private fun CacheSettingsScreen(
             Spacer(Modifier.height(6.dp))
             CacheModeCard()
             Spacer(Modifier.height(10.dp))
+            OpenPreferenceCard()
+            Spacer(Modifier.height(10.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1630,6 +1632,54 @@ private fun CacheModeCard() {
                 editThreshold = false
             }
         )
+    }
+}
+
+/**
+ * v1.2.33：打开图纸时的首选命中方式。
+ *
+ * 与 [CacheModeCard] 的“后台固化/生成模式”不同：这里只决定从列表进入、且本地同时存在
+ * 极速包与 Web 转换缓存时，是否自动命中闪电快照。选“完整显示优先”后仍可在看图页缓存
+ * 菜单显式切回极速包（一次性覆盖），已生成的包也不删除。
+ */
+@Composable
+private fun OpenPreferenceCard() {
+    val context = LocalContext.current
+    var fullWebFirst by remember { mutableStateOf(ViewerPrefs.openFullWebFirst(context)) }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.card)
+            .border(BorderStroke(1.dp, Palette.accentLine.copy(alpha = 0.35f)), RoundedCornerShape(12.dp))
+            .padding(14.dp)
+    ) {
+        Text("打开图纸时", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Palette.text)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "只影响二次打开默认命中哪种缓存；已生成的极速包不会删除，看图页缓存菜单可临时切换。",
+            fontSize = 12.sp,
+            color = Palette.sub,
+            lineHeight = 17.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        CacheRadioRow(
+            "闪电缓存优先",
+            "命中极速包直接秒开、滑动流畅；个别多图框图纸取景可能偏差",
+            !fullWebFirst
+        ) {
+            ViewerPrefs.setOpenFullWebFirst(context, false)
+            fullWebFirst = false
+        }
+        CacheRadioRow(
+            "完整显示优先",
+            "跳过闪电快照，使用 Web 转换缓存实时渲染，取景与完整内核一致；打开稍慢",
+            fullWebFirst
+        ) {
+            ViewerPrefs.setOpenFullWebFirst(context, true)
+            fullWebFirst = true
+        }
     }
 }
 

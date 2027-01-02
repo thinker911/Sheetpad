@@ -4,7 +4,9 @@
 
 > Offline DWG / DXF / PDF viewer for Android. No network, no permissions, no account.
 
-当前版本 **v1.2.32**（闪电缓存取景对齐完整 Web：诊断证实多视口 Paper 图的快照重算包围盒退化偏小，本版在打包时复用图纸稳定后的当前相机——中心与缩放按离线视锥换算写入 `viewState`、以 `initialView=current` 打开，取值失败回退原 fit；物化通道闪电键升到 `acex-currentview-v2` 强制重建旧快照。文件列表时间由“今天/昨天/上周”改为固定绝对日期 `yyyy-MM-dd`，并同步更新单元测试）
+当前版本 **v1.2.33**（打开方式可选：缓存设置新增「打开图纸时 = 闪电缓存优先 / 完整显示优先」。选“完整显示优先”后，从列表进入不再自动命中闪电快照，改走已缓存 DXF 的完整 Web 实时渲染，规避多图框图纸快照取景偏差；已生成极速包不删除，看图页缓存菜单显式选“极速缓存”仍可本次临时进入（`forceAcex` 一次性覆盖，坏包自动回退优先级最高）。命中决策写入诊断日志 `acex skipped by preference: full-web`，便于核对设置是否生效。后台缓存生成策略不变）
+
+上一版 **v1.2.32**（闪电缓存取景对齐尝试：打包写入当前相机 `viewState` 并升 `acex-currentview-v2` 强制重建；文件列表时间改为固定 `yyyy-MM-dd`。真机反馈部分多布局图纸快照取景仍偏小，故 v1.2.33 增加可永久走完整 Web 的打开偏好兜底，快照取景精修待 `frame-check` 诊断后继续）
 
 上一试验版 **v1.2.31**（闪电快照取景诊断探针：前端构建后回传 `acex-frame` 活动布局/extents/viewExtents/各布局 fitExtents 与视口数；据此定位到 Paper 多视口下快照包围盒退化，由 v1.2.32 改为复用当前相机）
 
