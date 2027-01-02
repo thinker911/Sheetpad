@@ -1246,8 +1246,50 @@ class WebDwgShellActivity : ComponentActivity() {
                 put("layouts", layoutOut)
             }
             appendLog("acex-manifest: $out")
+            probeAcexDisk(pkgDir, root)
         }.onFailure {
             appendLog("acex-manifest: err ${it.javaClass.simpleName} ${it.message}")
+        }
+    }
+
+    /**
+     * v1.2.44：只读核对落盘闪电包文件——文件数/总字节、manifest 声明的 chunk 数、
+     * 0 字节文件与最小的若干文件，用于判断重进缺几何是否对应分片缺失/截断。
+     * 不修改任何文件，也不改变启用/回退逻辑。
+     */
+    private fun probeAcexDisk(pkgDir: File, manifest: JSONObject?) {
+        runCatching {
+            val files = pkgDir.walkTopDown().filter { it.isFile }.toList()
+            val totalBytes = files.sumOf { it.length() }
+            val zeroNames = files.filter { it.length() <= 0L }
+                .map { it.relativeTo(pkgDir).path }
+            val smallest = files.sortedBy { it.length() }.take(8)
+                .joinToString(",") { "${it.relativeTo(pkgDir).path}:${it.length()}" }
+            var declaredChunks = -1
+            var declaredChunkIds = -1
+            if (manifest != null) {
+                declaredChunks = manifest.optJSONArray("chunks")?.length() ?: -1
+                var ids = 0
+                manifest.optJSONArray("layouts")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val l = arr.optJSONObject(i) ?: continue
+                        ids += l.optJSONArray("chunkIds")?.length() ?: 0
+                    }
+                }
+                declaredChunkIds = ids
+            }
+            val out = JSONObject().apply {
+                put("files", files.size)
+                put("bytes", totalBytes)
+                put("declaredChunks", declaredChunks)
+                put("declaredChunkIds", declaredChunkIds)
+                put("zeroCount", zeroNames.size)
+                put("zeroNames", org.json.JSONArray(zeroNames.take(10)))
+                put("smallest", smallest)
+            }
+            appendLog("acex-disk: $out")
+        }.onFailure {
+            appendLog("acex-disk: err ${it.javaClass.simpleName} ${it.message}")
         }
     }
 
