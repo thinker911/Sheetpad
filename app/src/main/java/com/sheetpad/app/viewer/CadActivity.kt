@@ -620,6 +620,7 @@ class WebDwgShellActivity : ComponentActivity() {
             null
         }
         acexMode = acexPackage != null
+        if (acexPackage != null) probeAcexManifest(acexPackage)
         if (acexMode) addCacheKind(KIND_ACEX, asCurrent = true)
         // v1.2.28：物化通道的 ACEX 落在独立派生键下，与旧普通/wasm 包隔离，
         // 命中即秒开；未命中则在首帧后按既有策略正常生成，不再删包或禁写。
@@ -1187,6 +1188,67 @@ class WebDwgShellActivity : ComponentActivity() {
         if (logs.size > 500) logs.removeAt(0)
         Log.i("SheetpadWeb", line)
         runCatching { DiagnosticLogStore.append(applicationContext, line) }
+    }
+
+    /**
+     * v1.2.38：离线闪电包取景探针——只读磁盘 manifest，把 meta.initialView/viewState/
+     * viewExtents/extents、各布局 savedView/fitExtents 与活动布局落诊断日志，用于判定
+     * 离线首屏用的是完整 fitBox 还是旧的小保存视图。只读，不改画面。
+     */
+    private fun probeAcexManifest(pkgDir: File) {
+        runCatching {
+            val mf = File(pkgDir, ACEX_MANIFEST_FILE)
+            if (!mf.isFile) {
+                appendLog("acex-manifest: missing ${mf.name}")
+                return
+            }
+            val root = JSONObject(mf.readText())
+            val meta = root.optJSONObject("meta")
+
+            fun box(o: JSONObject?, key: String): JSONObject? {
+                val v = o?.optJSONObject(key) ?: return null
+                return JSONObject().apply {
+                    put("minX", v.optDouble("minX", Double.NaN))
+                    put("minY", v.optDouble("minY", Double.NaN))
+                    put("maxX", v.optDouble("maxX", Double.NaN))
+                    put("maxY", v.optDouble("maxY", Double.NaN))
+                }
+            }
+
+            val vs = meta?.optJSONObject("viewState")
+            val viewStateOut = if (vs != null) JSONObject().apply {
+                put("centerX", vs.optDouble("centerX", Double.NaN))
+                put("centerY", vs.optDouble("centerY", Double.NaN))
+                put("zoom", vs.optDouble("zoom", Double.NaN))
+                put("fitBox", box(vs, "fitBox"))
+            } else null
+
+            val layoutOut = org.json.JSONArray()
+            root.optJSONArray("layouts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val l = arr.optJSONObject(i) ?: continue
+                    layoutOut.put(JSONObject().apply {
+                        put("btrId", l.optString("btrId"))
+                        put("name", l.optString("name"))
+                        put("model", l.optBoolean("isModelSpace"))
+                        put("savedView", box(l, "savedView"))
+                        put("fitExtents", box(l, "fitExtents"))
+                    })
+                }
+            }
+
+            val out = JSONObject().apply {
+                put("active", root.optString("activeLayoutBtrId"))
+                put("initialView", meta?.optString("initialView"))
+                put("viewExtents", box(meta, "viewExtents"))
+                put("extents", box(meta, "extents"))
+                put("viewState", viewStateOut)
+                put("layouts", layoutOut)
+            }
+            appendLog("acex-manifest: $out")
+        }.onFailure {
+            appendLog("acex-manifest: err ${it.javaClass.simpleName} ${it.message}")
+        }
     }
 
     private fun evalString(script: String, onValue: (String?) -> Unit = {}) {
