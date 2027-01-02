@@ -595,33 +595,28 @@ class WebDwgShellActivity : ComponentActivity() {
         // 生成资格（大小/全量实验/二次打开/高耗时）在首帧后的调度处单独判断。
         // disableAcex 是坏包自动回退时带的一次性标志，避免删包重启后再次命中。
         val sourceSize = sourceFile?.length() ?: file.length()
-        // v1.2.33：设置里“完整显示优先”时，默认不自动命中闪电快照，改走已缓存 DXF 的
-        // 完整 Web 渲染；缓存菜单显式选极速包（forceAcex）或坏包回退（disableAcex）除外。
-        // v1.2.34：再叠加“按图记住完整 Web”（绑定稳定源键，而非随缓存版本变化的派生键）。
+        // v1.2.37：只要本地存在可用闪电包，普通进入一律默认命中闪电线路（秒开/流畅）。
+        // “完整显示优先”与“按图记住 Web”不再拦截已有闪电包；它们只在尚无闪电包时影响
+        // 完整 Web 解析与后台自动固化（见 onDocumentReady 的 suppressAutoAcex）。
+        // 仅 disableAcex 保持最高优先：坏包自动回退、菜单本次手动用 Web、手动重建过程。
         val stableSourceKey = sourceCacheKey ?: cacheKey.orEmpty()
         val globalFullWeb = ViewerPrefs.openFullWebFirst(applicationContext)
         val rememberedFullWeb = stableSourceKey.isNotBlank() &&
             ViewerPrefs.isRememberedFullWeb(applicationContext, stableSourceKey)
-        val fullWebPreferred = globalFullWeb || rememberedFullWeb
-        val acexBlockedByPref = fullWebPreferred && !forceAcex
-        val acexBlockReason = when {
-            globalFullWeb -> "global"
-            rememberedFullWeb -> "per-file"
-            else -> ""
+        if ((globalFullWeb || rememberedFullWeb) && !disableAcex) {
+            appendLog(
+                "acex preference note: full-web(${if (globalFullWeb) "global" else "per-file"})" +
+                    " only applies when no acex package exists"
+            )
         }
         val acexPackage = if (ACEX_ENABLED &&
             !disableAcex &&
-            !acexBlockedByPref &&
             WebAcexStore.has(applicationContext, cacheKey)
         ) {
             appendLog("acex cache hit (source=${sourceSize / 1024 / 1024}MB)")
             WebAcexStore.dir(applicationContext, cacheKey)
         } else {
-            when {
-                disableAcex -> appendLog("acex skipped: fallback open without acex")
-                acexBlockedByPref ->
-                    appendLog("acex skipped by preference: full-web($acexBlockReason, forceAcex=$forceAcex)")
-            }
+            if (disableAcex) appendLog("acex skipped: one-shot web/fallback without acex")
             null
         }
         acexMode = acexPackage != null
@@ -654,6 +649,7 @@ class WebDwgShellActivity : ComponentActivity() {
                 if (message.contains("package saved")) {
                     markAcexExportBusy(false)
                     addCacheKind(KIND_ACEX, asCurrent = true)
+                    clearRememberedWebAfterAcexSaved()
                 }
                 }
             },
@@ -969,6 +965,21 @@ class WebDwgShellActivity : ComponentActivity() {
             KIND_ACEX -> relaunchWeb(disableAcex = false, forceAcex = true)
             KIND_WEB -> relaunchWeb(disableAcex = true)
             KIND_NATIVE -> switchToNative()
+        }
+    }
+
+    /**
+     * v1.2.37：闪电包真正写盘成功后，若全局仍是默认的闪电优先（未开“完整显示优先”），
+     * 清掉该图历史“记住完整 Web”。典型场景：旧版本因取景缺陷记住了 Web，手动重建出
+     * 正确的新闪电包后，返回重进不再被旧记忆留在 Web。全局完整优先开启时不自动改选择。
+     */
+    private fun clearRememberedWebAfterAcexSaved() {
+        if (ViewerPrefs.openFullWebFirst(applicationContext)) return
+        val sk = sourceCacheKey ?: cacheKey
+        if (sk.isNullOrBlank()) return
+        if (ViewerPrefs.isRememberedFullWeb(applicationContext, sk)) {
+            ViewerPrefs.setRememberedFullWeb(applicationContext, sk, false)
+            appendLog("acex preference cleared: per-file full-web memory reset after package saved")
         }
     }
 
@@ -2280,7 +2291,7 @@ internal fun CacheKindEntry(
             // v1.2.35：手动删旧包并重建闪电，失败原因写入诊断日志。
             if (onRegenerateAcex != null) {
                 SpMenuRow(
-                    label = "重新生成极速缓存",
+                    label = "闪电显示异常？重新生成",
                     iconRes = R.drawable.ic_refresh,
                     iconTint = Color(0xFF8FB6C4),
                     active = false,

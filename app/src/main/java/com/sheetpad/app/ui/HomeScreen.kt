@@ -1636,11 +1636,11 @@ private fun CacheModeCard() {
 }
 
 /**
- * v1.2.33：打开图纸时的首选命中方式。
+ * v1.2.33：打开图纸时的首选生成/渲染策略。
  *
- * 与 [CacheModeCard] 的“后台固化/生成模式”不同：这里只决定从列表进入、且本地同时存在
- * 极速包与 Web 转换缓存时，是否自动命中闪电快照。选“完整显示优先”后仍可在看图页缓存
- * 菜单显式切回极速包（一次性覆盖），已生成的包也不删除。
+ * v1.2.37 起：只要本地已存在极速包，从列表进入一律默认命中闪电快照，本开关不再拦截。
+ * 它只在“还没有极速包”时决定是先走完整 Web 实时渲染，还是解析后自动后台固化闪电包；
+ * 看图页缓存菜单仍可一次性切到完整 Web 或手动重建，已生成的包不会被删除。
  */
 @Composable
 private fun OpenPreferenceCard() {
@@ -1661,7 +1661,7 @@ private fun OpenPreferenceCard() {
         Text("打开图纸时", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Palette.text)
         Spacer(Modifier.height(4.dp))
         Text(
-            "只影响二次打开默认命中哪种缓存；已生成的极速包不会删除，看图页缓存菜单可临时切换。",
+            "已有闪电缓存的图纸进入时一律秒开；下面只影响还没生成闪电包的新图。看图页菜单可临时切换或重建。",
             fontSize = 12.sp,
             color = Palette.sub,
             lineHeight = 17.sp
@@ -1669,7 +1669,7 @@ private fun OpenPreferenceCard() {
         Spacer(Modifier.height(10.dp))
         CacheRadioRow(
             "闪电缓存优先",
-            "命中极速包直接秒开、滑动流畅；个别多图框图纸取景可能偏差",
+            "有极速包直接秒开、滑动流畅；新图解析后在后台自动生成缓存",
             !fullWebFirst
         ) {
             ViewerPrefs.setOpenFullWebFirst(context, false)
@@ -1677,7 +1677,7 @@ private fun OpenPreferenceCard() {
         }
         CacheRadioRow(
             "完整显示优先",
-            "跳过闪电快照，使用 Web 转换缓存实时渲染，取景与完整内核一致；打开稍慢",
+            "仅对尚无极速包的图纸生效：先用 Web 完整渲染且不自动生成闪电包；已有极速包仍默认秒开",
             fullWebFirst
         ) {
             ViewerPrefs.setOpenFullWebFirst(context, true)
@@ -1687,7 +1687,7 @@ private fun OpenPreferenceCard() {
         if (rememberedCount > 0) {
             Spacer(Modifier.height(6.dp))
             Text(
-                "已对 $rememberedCount 张图纸单独记住完整显示 · 点此清除",
+                "已对 $rememberedCount 张图纸记住完整渲染（仅无闪电包时生效）· 点此清除",
                 fontSize = 11.sp,
                 color = Palette.accent,
                 lineHeight = 15.sp,

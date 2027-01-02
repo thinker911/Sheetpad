@@ -124,12 +124,12 @@ object ViewerPrefs {
     }
 
     /**
-     * v1.2.33：打开图纸时是否“完整显示优先”。
+     * 打开图纸时是否“完整显示优先”。
      *
-     * 默认 false=闪电缓存优先（命中 ACEX 直接秒开）。置 true 后，从列表/外部进入时
-     * 不自动命中闪电快照，改走已缓存 DXF 的完整 Web 实时渲染，取景与完整内核一致；
-     * 已生成的极速包不删除，看图页缓存菜单显式选“极速缓存”仍可本次临时进入。
-     * 与 [cacheMode]（只管后台固化/生成策略）相互独立。
+     * v1.2.37 起：只要本地已存在 ACEX 闪电包，进入一律优先命中闪电，本开关不再拦截。
+     * 它只在尚无闪电包时决定走完整 Web 实时渲染、并抑制后台自动固化（见
+     * CadActivity.onDocumentReady 的 suppressAutoAcex）。已生成的极速包不删除，
+     * 看图页缓存菜单仍可一次性切到完整 Web 或手动重建。与 [cacheMode] 相互独立。
      */
     fun openFullWebFirst(context: Context): Boolean =
         prefs(context).getBoolean(KEY_OPEN_FULL_WEB_FIRST, false)
@@ -140,8 +140,9 @@ object ViewerPrefs {
 
     /**
      * v1.2.34：按源文件（稳定内容键，非随缓存版本变化的派生键）记住“完整显示”。
-     * 用户在看图页缓存菜单对某张图显式选「Web 转换缓存」后写入；选回极速包则移除。
-     * 与全局 [openFullWebFirst] 为“或”关系，任一命中即默认不自动使用闪电快照。
+     * 用户在看图页缓存菜单对某张图显式选「Web 转换缓存」后写入；选回极速包或闪电包
+     * 重建成功后移除。v1.2.37 起仅在该图尚无闪电包时影响解析/自动固化，不再阻止已有
+     * 闪电包的默认命中；与全局 [openFullWebFirst] 在“无包生成策略”上为“或”关系。
      */
     fun isRememberedFullWeb(context: Context, sourceKey: String): Boolean {
         if (sourceKey.isBlank()) return false
