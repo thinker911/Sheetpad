@@ -3092,6 +3092,12 @@ private fun copySourceToWebCache(context: Context, source: File, key: String): F
 // v3：引线补实体线型比例 48/标高 38、PLINEGEN 连续线型；产物/ACEX 键与旧版隔离。
 private const val WEB_TABLE_DXF_SCHEMA = "table-materialize-v3"
 private const val WEB_TABLE_DXF_LEADER_VERSION = "leader-ltscale-v2"
+
+/**
+ * v1.2.31：闪电快照取景诊断探针。隔一代 ACEX 命名空间，强制重新打包一次，
+ * 让前端 buildAsync 后的 acex-frame 取景日志能在真机重新采集；取景修复后会再升此版本。
+ */
+private const val WEB_TABLE_ACEX_VIEW_VERSION = "acex-frameprobe-v1"
 private const val WEB_TABLE_DXF_SCHEMA_V1 = "table-materialize-v1"
 private const val WEB_TABLE_DXF_SCHEMA_V2 = "table-materialize-v2"
 
@@ -3103,7 +3109,8 @@ private fun webTableDxfDir(context: Context): File =
  * 与普通 DWG/wasm 通道的原 SHA 键隔离，避免旧的缺表格/引线闪电包被命中或覆盖。
  */
 internal fun tableAcexKey(sourceKey: String): String {
-    val identity = "$WEB_TABLE_DXF_SCHEMA|$WEB_TABLE_DXF_LEADER_VERSION|$sourceKey"
+    val identity = "$WEB_TABLE_DXF_SCHEMA|$WEB_TABLE_DXF_LEADER_VERSION|" +
+        "$WEB_TABLE_ACEX_VIEW_VERSION|$sourceKey"
     return MessageDigest.getInstance("SHA-256")
         .digest(identity.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
