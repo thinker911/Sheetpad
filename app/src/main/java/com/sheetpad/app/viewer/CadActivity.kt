@@ -203,6 +203,15 @@ private const val ACEX_EXPORT_DELAY_MS = 600L
 /** v1.2.29：前端因持续操作/未就绪放弃打包时，原生侧最多自动重试次数。 */
 private const val ACEX_EXPORT_MAX_ATTEMPTS = 3
 
+/**
+ * v1.2.36：前端打包是 async（最坏 geometry 240s + 静默等待 180s + 写盘），
+ * 同步 evaluateJavascript 只会立刻拿到 Promise 占位 {}。用结果桥 + 8 分钟看门狗兜底。
+ */
+private const val ACEX_EXPORT_WATCHDOG_MS = 480_000L
+
+/** v1.2.36：前端 Promise 结果经 onLog 回传时使用的消息前缀。 */
+private const val ACEX_RESULT_PREFIX = "acex-result:"
+
 /** v1.2.14：图纸加载完成即生成极速包，不再等“空闲”或固定 40s；前端只保留极短手势静默窗口。 */
 
 class WebDwgShellActivity : ComponentActivity() {
@@ -279,6 +288,12 @@ class WebDwgShellActivity : ComponentActivity() {
     private var forceAcex = false
     // v1.2.35：缓存菜单“重新生成极速缓存”在完整 Web 首帧后强制执行一次打包（一次性）。
     private var regenAcexRequested = false
+    // v1.2.36：异步打包的代次/上下文与待发重试，成功或放弃后取消看门狗与重试。
+    private var acexExportGen = 0
+    private var acexExportKey: String? = null
+    private var acexExportReason: String = "auto"
+    private var acexExportAttempt: Int = 1
+    private var acexRetryRunnable: Runnable? = null
     // v1.2.26：首页打开超大 DWG 时自动进入 DXF 兼容解析的一次性标记；
     // 用于额外跳过 JS 模型导出的旧 DXF 缓存（表格可能同样是空壳）。
     private var autoLargeCompat = false
@@ -631,12 +646,15 @@ class WebDwgShellActivity : ComponentActivity() {
                 scheduleReadyCheck(300)
             },
             onLog = { message ->
+                // v1.2.36：前端导出 Promise 结果先走状态机，避免把结果桥消息当普通日志。
+                if (!consumeAcexResult(message)) {
                 appendLog(message)
                 // v1.2.05：极速包本次固化成功，缓存菜单立即多出“极速缓存”，无需重进页面。
                 // v1.2.30：完成后直接切到极速缓存图标，并收起导出进度条。
                 if (message.contains("package saved")) {
                     markAcexExportBusy(false)
                     addCacheKind(KIND_ACEX, asCurrent = true)
+                }
                 }
             },
             onChromeInset = { dp -> acexChromeDp = dp },
@@ -781,30 +799,77 @@ class WebDwgShellActivity : ComponentActivity() {
      */
     private fun requestAcexExport(key: String, reason: String, attempt: Int) {
         if (isFinishing || acexMode || cacheKey != key) return
+        acexExportGen++
+        acexExportKey = key
+        acexExportReason = reason
+        acexExportAttempt = attempt
         markAcexExportBusy(true)
         appendLog("acex export scheduled ($reason, attempt=$attempt)")
-        val js = "window.Sheetpad?.exportAcexPackage?.(${JSONObject.quote(key)})"
-        evalString(js) { raw ->
-            if (isFinishing || acexMode || cacheKey != key) return@evalString
-            val text = raw?.trim().orEmpty()
-            if (text.isBlank() || text == "null") {
-                appendLog("acex export result: no-response")
-                scheduleAcexRetry(key, reason, attempt, "no-response")
-                return@evalString
+        // v1.2.36：exportAcexPackage 返回 Promise，evaluateJavascript 同步拿到的是 {}。
+        // 用 then/catch 经 onLog(ACEX_RESULT_PREFIX) 回传真实成败；看门狗兜底无回调。
+        val keyJson = JSONObject.quote(key)
+        val js = """
+            (function(){
+              try{
+                var p = (window.Sheetpad && window.Sheetpad.exportAcexPackage)
+                  ? window.Sheetpad.exportAcexPackage($keyJson) : null;
+                Promise.resolve(p).then(function(r){
+                  try{ window.SheetpadNative.onLog("acex-result", "ok " + String(r == null ? "" : r)); }catch(e){}
+                }, function(e){
+                  try{ window.SheetpadNative.onLog("acex-result", "err " + String((e && e.message) || e)); }catch(_){}
+                });
+              }catch(e){
+                try{ window.SheetpadNative.onLog("acex-result", "err dispatch:" + String((e && e.message) || e)); }catch(_){}
+              }
+            })();
+        """.trimIndent()
+        evalString(js)
+        val gen = acexExportGen
+        mainHandler.postDelayed({
+            if (gen == acexExportGen && !isFinishing && !acexMode && cacheKey == key) {
+                appendLog("acex export watchdog timeout ($reason, attempt=$attempt)")
+                scheduleAcexRetry(key, reason, attempt, "timeout")
             }
-            val code = runCatching {
-                val obj = JSONObject(text)
-                if (obj.optBoolean("ok", false)) "ok" else obj.optString("reason", "unknown")
-            }.getOrDefault("bad-json:${text.take(80)}")
-            appendLog("acex export result: $code")
-            if (code != "ok") {
-                // v1.2.35：失败时保留前端原始 JSON 与原生写盘原因，unknown 不再无线索。
-                if (!text.isNullOrBlank() && text != "null") {
-                    appendLog("acex export raw: ${text.take(1400)}")
+        }, ACEX_EXPORT_WATCHDOG_MS)
+    }
+
+    /**
+     * v1.2.36：消费前端 Promise 结果消息（在 onLog 最前面拦截，不重复落普通日志）。
+     * 返回 true 表示该消息是导出结果，已由状态机处理。
+     */
+    private fun consumeAcexResult(message: String): Boolean {
+        if (!message.startsWith(ACEX_RESULT_PREFIX)) return false
+        val payload = message.removePrefix(ACEX_RESULT_PREFIX).trim()
+        val ok = payload.startsWith("ok")
+        val body = if (payload.length > 2) payload.substring(2).trim() else ""
+        val key = acexExportKey
+        val reason = acexExportReason
+        val attempt = acexExportAttempt
+
+        acexExportGen++ // 无论成败，本次看门狗作废
+        var code = if (ok) "ok" else "failed"
+        if (body.startsWith("{")) {
+            runCatching { JSONObject(body) }.getOrNull()?.let { obj ->
+                if (obj.optBoolean("ok", ok)) {
+                    code = "ok"
+                } else {
+                    code = obj.optString("reason", obj.optString("error", "failed"))
                 }
-                scheduleAcexRetry(key, reason, attempt, code)
             }
+        } else if (!ok && body.isNotBlank()) {
+            code = body.take(160)
         }
+        appendLog("acex export result: $code")
+        if (code != "ok" && body.isNotBlank()) {
+            appendLog("acex export raw: ${body.take(1400)}")
+        }
+        if (code == "ok") {
+            // 真正的写盘完成仍以 acexFinish/package saved 为准；这里只解除看门狗与重试。
+            cancelAcexRetry()
+        } else if (key != null) {
+            scheduleAcexRetry(key, reason, attempt, code)
+        }
+        return true
     }
 
     private fun scheduleAcexRetry(
@@ -813,6 +878,7 @@ class WebDwgShellActivity : ComponentActivity() {
         attempt: Int,
         failReason: String
     ) {
+        cancelAcexRetry()
         if (attempt >= ACEX_EXPORT_MAX_ATTEMPTS) {
             markAcexExportBusy(false)
             appendLog("acex export give up after $attempt attempts ($failReason)")
@@ -822,12 +888,20 @@ class WebDwgShellActivity : ComponentActivity() {
         if (failReason == "running") return
         val delayMs = when (failReason) {
             "not-ready", "no-response" -> 5_000L
-            else -> 15_000L // user-kept-interacting / busy / geometry 等：留出停手时间
+            else -> 15_000L // user-kept-interacting / busy / geometry / timeout：留出停手时间
         }
         appendLog("acex export retry in ${delayMs / 1000}s ($failReason)")
-        mainHandler.postDelayed({
+        val runnable = Runnable {
+            acexRetryRunnable = null
             requestAcexExport(key, "$baseReason/retry", attempt + 1)
-        }, delayMs)
+        }
+        acexRetryRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelAcexRetry() {
+        acexRetryRunnable?.let(mainHandler::removeCallbacks)
+        acexRetryRunnable = null
     }
 
     /** v1.2.05：登记一种已可用缓存；首个登记的类型作为当前方式。 */
@@ -836,10 +910,14 @@ class WebDwgShellActivity : ComponentActivity() {
         if (asCurrent || currentCacheKind == 0) currentCacheKind = kind
     }
 
-    /** 进入/退出闪电缓存导出流程；退出时清空比例进度。 */
+    /** 进入/退出闪电缓存导出流程；退出时清空比例进度、看门狗与待发重试。 */
     private fun markAcexExportBusy(busy: Boolean) {
         acexBusy = busy
-        if (!busy) acexProgress = null
+        if (!busy) {
+            acexProgress = null
+            acexExportGen++
+            cancelAcexRetry()
+        }
     }
 
     /** 前端开始打包：拿到文件总数，进度条从 0 开始。 */
@@ -3244,7 +3322,7 @@ private const val WEB_TABLE_DXF_LEADER_VERSION = "leader-ltscale-v2"
  * v1.2.32：闪电快照取景对齐完整 Web——打包时复用当前相机（initialView=current + viewState），
  * 不再用多视口 Paper 图上退化的重算包围盒。隔代 ACEX 命名空间，强制重建旧的偏小快照。
  */
-private const val WEB_TABLE_ACEX_VIEW_VERSION = "acex-currentview-v2"
+private const val WEB_TABLE_ACEX_VIEW_VERSION = "acex-fitbox-v3"
 private const val WEB_TABLE_DXF_SCHEMA_V1 = "table-materialize-v1"
 private const val WEB_TABLE_DXF_SCHEMA_V2 = "table-materialize-v2"
 
